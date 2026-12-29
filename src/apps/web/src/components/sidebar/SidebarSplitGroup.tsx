@@ -8,7 +8,7 @@ import { useEffect, useState } from "react";
 import { cn } from "../../lib/utils";
 import { useProject, useQuietThreadShell } from "../../state/entities";
 import { useComposerDraftStore } from "../../composerDraftStore";
-import { openSplitThread } from "../../splitThreadRoute";
+import { openLaunchThread, openSplitThread } from "../../splitThreadRoute";
 import { textDirection } from "../../textDirection";
 import {
   closeSplit,
@@ -43,9 +43,7 @@ export function SidebarSplitGroup() {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the app starts on its first page, so the split that was open when it closed is opened once the router runs
   useEffect(() => {
     const ref = takeLaunchThread();
-    if (ref && router.state.location.pathname === "/") {
-      void openSplitThread(navigate, ref, { replace: true });
-    }
+    if (ref) openLaunchThread(router, navigate, ref);
   }, [navigate, router]);
   if (members.length === 0) return null;
   const open = (ref: ScopedThreadRef) => void openSplitThread(navigate, ref);

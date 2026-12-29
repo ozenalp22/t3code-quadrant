@@ -135,6 +135,16 @@ test("Threads from two projects fill a 2x2 grid by dragging", WEB, async ({ t3, 
   expect(await layout()).toBe(before);
   await app.screenshot("11-after-restart");
 
+  // The first page can open its empty draft late. It must not take the split's place.
+  await browser.evaluate(() => {
+    history.replaceState(null, "", "/");
+    dispatchEvent(new PopStateEvent("popstate"));
+    return null;
+  });
+  await browser.waitForURL(new RegExp(encodeURIComponent(two.threadId)));
+  await paneOf(two).waitFor();
+  expect(await layout()).toBe(before);
+
   // Without a split on screen, it starts as T3 Code does.
   const group = (await browser.locator("[data-sidebar-split-group]").boundingBox())!;
   await browser.mouse.move(group.x + 60, group.y + 24);
