@@ -165,7 +165,7 @@ node scripts/bench/bench.mjs "/Applications/T3 Code (Nightly).app" <T3 Code vers
 T3 Code updates often, and an interface made for one version can break on the next. So every version gets its own build of Quadrant.
 
 - **GitHub checks for new T3 Code versions every hour**, both Stable and Nightly. It builds Quadrant for them, runs the tests, and tries the result in the real T3 Code app. Only a build that passes everything is published.
-- **Your Mac gets the build for the exact version you have.** When T3 Code updates, Quadrant follows by itself and the window reloads. Switching between Stable and Nightly works too.
+- **Your Mac gets the build for the exact version you have.** When T3 Code updates, Quadrant follows by itself within a minute or two and the window reloads. Switching between Stable and Nightly works too.
 - **If there is no build yet, you see T3 Code's own interface** instead of a broken one. Quadrant comes back when its build is ready.
 - **When T3 Code changes something Quadrant relies on, a coding agent adapts it.** Its work has to pass the same checks before anyone gets it.
 

@@ -126,4 +126,22 @@ test("Threads from two projects fill a 2x2 grid by dragging", WEB, async ({ t3, 
   await paneOf(two).waitFor();
   await app.screenshot("10-click-replaces");
   expect((await layout()).split(" | ").length).toBe(3);
+
+  // The app starts on its first page, and brings back the split that was open when it closed.
+  const before = await layout();
+  await t3.open();
+  await paneOf(two).waitFor();
+  await browser.locator('[data-split-pane] [contenteditable="true"]').first().waitFor();
+  expect(await layout()).toBe(before);
+  await app.screenshot("11-after-restart");
+
+  // Without a split on screen, it starts as T3 Code does.
+  const group = (await browser.locator("[data-sidebar-split-group]").boundingBox())!;
+  await browser.mouse.move(group.x + 60, group.y + 24);
+  await browser.locator('[data-sidebar-split-group] [aria-label="Exit split view"]').tap();
+  await browser.locator("[data-sidebar-split-group]").waitFor({ state: "detached" });
+  await t3.open();
+  await browser.locator('[data-workspace-area="composer"] [contenteditable="true"]').waitFor();
+  expect(await browser.evaluate(() => location.pathname.startsWith("/draft/"))).toBe(true);
+  expect(await browser.locator("[data-split-pane-header]").count()).toBe(0);
 });

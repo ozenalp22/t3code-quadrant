@@ -1,9 +1,9 @@
 import { scopedThreadKey, scopeProjectRef } from "@t3tools/client-runtime/environment";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import { useNavigate } from "@tanstack/react-router";
+import { useNavigate, useRouter } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 import { ChevronDownIcon, ChevronRightIcon, Grid2x2Icon, XIcon } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { cn } from "../../lib/utils";
 import { useProject, useQuietThreadShell } from "../../state/entities";
@@ -13,6 +13,7 @@ import { textDirection } from "../../textDirection";
 import {
   closeSplit,
   exitSplit,
+  takeLaunchThread,
   useShownSplitThread,
   useSplitMembers,
   useSplitPlace,
@@ -38,6 +39,14 @@ export function SidebarSplitGroup() {
   const shown = useShownSplitThread();
   const openThreadKey = shown ? scopedThreadKey(shown) : null;
   const [collapsed, setCollapsed] = useState(false);
+  const router = useRouter();
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the app starts on its first page, so the split that was open when it closed is opened once the router runs
+  useEffect(() => {
+    const ref = takeLaunchThread();
+    if (ref && router.state.location.pathname === "/") {
+      void openSplitThread(navigate, ref, { replace: true });
+    }
+  }, [navigate, router]);
   if (members.length === 0) return null;
   const open = (ref: ScopedThreadRef) => void openSplitThread(navigate, ref);
   const close = (ref: ScopedThreadRef) => {

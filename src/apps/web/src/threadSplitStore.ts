@@ -27,6 +27,7 @@ import { readEnvironment } from "./state/environments";
 import { isThreadPoppedOut } from "./threadPopoutStore";
 
 const STORAGE_KEY = "t3code:thread-split:v1";
+const SHOWN_STORAGE_KEY = "t3code:thread-split-shown:v1";
 const SIZES_STORAGE_KEY = "t3code:thread-split-sizes:v1";
 
 export type SplitSurface = "terminal" | "panel" | "details" | "diff";
@@ -98,6 +99,32 @@ function restoreCells() {
 }
 restoreCells();
 
+/** The split's thread that was on screen when the app closed. */
+let launchThread: ScopedThreadRef | null = null;
+try {
+  const shown = parseScopedThreadKey(window.localStorage.getItem(SHOWN_STORAGE_KEY) ?? "");
+  const cells = appAtomRegistry.get(splitCellsAtom).map(scopedThreadKey);
+  if (shown && cells.includes(scopedThreadKey(shown))) launchThread = shown;
+} catch {
+  // Unreadable storage starts on T3 Code's first page.
+}
+
+/** Answers once, so only the start of the app brings the split back. */
+export function takeLaunchThread() {
+  const taken = launchThread;
+  launchThread = null;
+  return taken;
+}
+
+function saveShownThread(main: ScopedThreadRef | null) {
+  try {
+    if (main) window.localStorage.setItem(SHOWN_STORAGE_KEY, scopedThreadKey(main));
+    else window.localStorage.removeItem(SHOWN_STORAGE_KEY);
+  } catch {
+    // The next start opens T3 Code's first page.
+  }
+}
+
 function restoreLines() {
   try {
     const saved: unknown = JSON.parse(window.localStorage.getItem(SIZES_STORAGE_KEY) ?? "null");
@@ -155,8 +182,11 @@ export function useSplitMembers() {
 /** Names the thread on screen, so the sidebar can mark the panes around it. */
 export function showSplitOf(main: ScopedThreadRef): () => void {
   appAtomRegistry.set(shownMainAtom, main);
+  saveShownThread(main);
   return () => {
-    if (appAtomRegistry.get(shownMainAtom) === main) appAtomRegistry.set(shownMainAtom, null);
+    if (appAtomRegistry.get(shownMainAtom) !== main) return;
+    appAtomRegistry.set(shownMainAtom, null);
+    saveShownThread(null);
   };
 }
 

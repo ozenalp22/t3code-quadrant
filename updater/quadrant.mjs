@@ -245,6 +245,25 @@ async function update() {
 const launchctl = (...args) => spawnSync("/bin/launchctl", args, { encoding: "utf8" });
 const domain = `gui/${os.userInfo().uid}`;
 
+// macOS does not always say when an app is replaced, so this looks every minute. It only reads the
+// app's file details, and starts the updater when those changed or an hour has passed.
+const CHECK = `#!/bin/sh
+here="$(cd "$(dirname "$0")" && pwd)"
+now="$(
+  IFS=:
+  for folder in \${QUADRANT_APPS:-/Applications:$HOME/Applications}; do
+    /usr/bin/stat -f '%N %i %c %z' "$folder/T3 Code"*.app/Contents/Info.plist 2>/dev/null
+  done
+)"
+if [ "$now" = "$(cat "$here/seen" 2>/dev/null)" ] && [ -n "$(/usr/bin/find "$here/seen" -mmin -60)" ]; then exit 0; fi
+"$here/quadrant" update && printf '%s\\n' "$now" > "$here/seen"
+`;
+
+function writeCheck() {
+  fs.writeFileSync(path.join(HOME, "check.new"), CHECK, { mode: 0o755 });
+  fs.renameSync(path.join(HOME, "check.new"), path.join(HOME, "check"));
+}
+
 function setAuto(isOn) {
   launchctl("bootout", `${domain}/${LABEL}`);
   if (!isOn) {
@@ -253,20 +272,19 @@ function setAuto(isOn) {
   }
   const escape = (text) => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
   fs.mkdirSync(path.dirname(PLIST), { recursive: true });
-  // Runs when an app is replaced in Applications, at login, and every hour for new builds.
+  writeCheck();
   fs.writeFileSync(
     PLIST,
     `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>Label</key><string>${LABEL}</string>
-  <key>ProgramArguments</key><array><string>${escape(path.join(HOME, "quadrant"))}</string><string>update</string></array>
+  <key>ProgramArguments</key><array><string>${escape(path.join(HOME, "check"))}</string></array>
   <key>EnvironmentVariables</key><dict><key>QUADRANT_AUTO</key><string>1</string></dict>
   <key>RunAtLoad</key><true/>
-  <key>StartInterval</key><integer>3600</integer>
+  <key>StartInterval</key><integer>60</integer>
   <key>WatchPaths</key><array><string>/Applications</string></array>
   <key>ThrottleInterval</key><integer>15</integer>
-  <key>ProcessType</key><string>Background</string>
 </dict></plist>
 `,
   );

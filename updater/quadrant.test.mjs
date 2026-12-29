@@ -131,6 +131,39 @@ test("throws away a download that does not match its checksum", async (t) => {
   assert.deepEqual(fs.readdirSync(home).filter((name) => name.startsWith("download-")), []);
 });
 
+test("the minute check starts the updater only when T3 Code was replaced", async (t) => {
+  const folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "quadrant check ")));
+  t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
+  const text = fs.readFileSync(UPDATER, "utf8");
+  // The script as the updater writes it: its own source, with the escapes resolved.
+  const source = /const CHECK = (`[\s\S]*?\n`);/.exec(text)[1];
+  fs.writeFileSync(path.join(folder, "check"), new Function(`return ${source}`)(), { mode: 0o755 });
+  fs.writeFileSync(path.join(folder, "quadrant"), '#!/bin/sh\necho "$1" >> "$(dirname "$0")/runs"\n[ ! -f "$(dirname "$0")/broken" ]\n', { mode: 0o755 });
+  const contents = path.join(folder, "my apps/T3 Code (Nightly).app/Contents");
+  fs.mkdirSync(contents, { recursive: true });
+  const install = (version) => {
+    fs.rmSync(path.join(contents, "Info.plist"), { force: true });
+    fs.writeFileSync(path.join(contents, "Info.plist"), version);
+  };
+  const runs = () => {
+    spawnSync(path.join(folder, "check"), { env: { PATH: process.env.PATH, HOME: folder, QUADRANT_APPS: `${folder}/none:${folder}/my apps` } });
+    return fs.existsSync(path.join(folder, "runs")) ? fs.readFileSync(path.join(folder, "runs"), "utf8").trim().split("\n").length : 0;
+  };
+  install("1");
+  assert.equal(runs(), 1, "the first time");
+  assert.equal(runs(), 1, "nothing changed");
+  install("22");
+  fs.writeFileSync(path.join(folder, "broken"), "");
+  assert.equal(runs(), 2, "T3 Code was replaced");
+  assert.equal(runs(), 3, "the update failed, so it is tried again");
+  fs.rmSync(path.join(folder, "broken"));
+  assert.equal(runs(), 4);
+  assert.equal(runs(), 4, "it worked, so it stops");
+  const old = Date.now() / 1000 - 3700;
+  fs.utimesSync(path.join(folder, "seen"), old, old);
+  assert.equal(runs(), 5, "an hour passed");
+});
+
 test("keeps a working Quadrant when the network is down", async (t) => {
   const { installApp, publish, run, shown } = await setup(t);
   installApp("0.1.18");
