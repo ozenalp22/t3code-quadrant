@@ -184,5 +184,6 @@ jobs:
           newest=$({ jq -r --arg channel "$channel" '.[$channel]' supported.json; echo "$VERSION"; } | sort -V | tail -1)
           jq --arg channel "$channel" --arg version "$newest" '.[$channel] = $version' supported.json > supported.next
           mv supported.next supported.json
-          git add supported.json
+          node scripts/t3extensions.mjs
+          git add supported.json t3
           git diff --cached --quiet || { git commit --quiet -m "Supports T3 Code $VERSION"; git push --quiet origin HEAD:main; }

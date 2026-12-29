@@ -188,7 +188,7 @@ function show(from) {
 
 function useUpdaterFrom(folder) {
   const own = path.join(HOME, "quadrant.mjs");
-  const next = path.join(folder, "quadrant.mjs");
+  const next = path.join(folder, ".quadrant/quadrant.mjs");
   if (!fs.existsSync(next) || fs.readFileSync(next, "utf8") === (fs.existsSync(own) ? fs.readFileSync(own, "utf8") : "")) return;
   fs.copyFileSync(next, `${own}.new`);
   fs.renameSync(`${own}.new`, own);

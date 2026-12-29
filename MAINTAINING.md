@@ -9,6 +9,8 @@
 | `brand/` | The project's icon, for the README. T3 Code's own logo and icons stay as they are in the build |
 | `updater/`, `install.sh` | What runs on people's Macs |
 | `scripts/` | Builds, tests and publishes |
+| `swapui/`, `frontend.json`, `demo.js` | The listing on swapui.com. After a change to `src/` or `patches/`, run `node scripts/listing.mjs` |
+| `t3/` | The listing on t3extensions.com. The workflow writes it |
 | `blocked.json` | Versions never to publish by themselves |
 | `supported.json` | The newest versions with a build. The workflow writes it |
 

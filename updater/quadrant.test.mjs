@@ -50,7 +50,8 @@ async function setup(t) {
     fs.mkdirSync(path.join(stage, "frontend/assets"), { recursive: true });
     fs.writeFileSync(path.join(stage, "frontend/index.html"), `${content} ${version}`);
     fs.writeFileSync(path.join(stage, `frontend/assets/${content}-${version}.js`), content);
-    fs.copyFileSync(UPDATER, path.join(stage, "quadrant.mjs"));
+    fs.mkdirSync(path.join(stage, ".quadrant"));
+    fs.copyFileSync(UPDATER, path.join(stage, ".quadrant/quadrant.mjs"));
     if (evil) fs.symlinkSync("/etc", path.join(stage, "frontend/link"));
     const file = `quadrant-${version}.tar.gz`;
     spawnSync("tar", ["-czf", path.join(root, file), "-C", stage, "."]);

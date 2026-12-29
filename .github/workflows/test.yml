@@ -4,7 +4,7 @@ on:
   pull_request:
   push:
     branches: [main]
-    paths: ["updater/**", "install.sh", ".github/workflows/test.yml"]
+    paths: ["updater/**", "install.sh", "src/**", "patches/**", "swapui/**", ".github/workflows/test.yml"]
 
 permissions:
   contents: read
@@ -22,3 +22,5 @@ jobs:
           node-version: 24
       - run: sh -n install.sh
       - run: node --test updater/quadrant.test.mjs
+      - name: swapui/ matches src/ and patches/
+        run: node scripts/listing.mjs && git diff --exit-code swapui

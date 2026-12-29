@@ -138,6 +138,8 @@ jobs:
           gh run download "$GITHUB_RUN_ID" -n fix -D "$RUNNER_TEMP/fix"
           node scripts/repair.mjs --check "$RUNNER_TEMP/fix/fix.patch"
           git apply --index "$RUNNER_TEMP/fix/fix.patch"
+          node scripts/listing.mjs
+          git add swapui
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           { printf 'Repair for T3 Code %s\n\n' "$VERSION"; head -c 2000 "$RUNNER_TEMP/fix/fix.patch.txt"; printf '\n\nMade by a coding agent, and passed every check: %s\n' "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"; } > "$RUNNER_TEMP/message"

@@ -186,10 +186,12 @@ function archive(base) {
   fs.rmSync(stage, { recursive: true, force: true });
   fs.mkdirSync(stage);
   fs.renameSync(path.join(out, "frontend"), path.join(stage, "frontend"));
+  // Hidden, so an installer that expects one folder in an archive finds only the interface.
+  fs.mkdirSync(path.join(stage, ".quadrant"));
   for (const file of ["LICENSE", "updater/quadrant.mjs"]) {
-    fs.copyFileSync(path.join(ROOT, file), path.join(stage, path.basename(file)));
+    fs.copyFileSync(path.join(ROOT, file), path.join(stage, ".quadrant", path.basename(file)));
   }
-  const packed = spawnSync("tar", ["-czf", path.join(out, name), "-C", stage, "frontend", "LICENSE", "quadrant.mjs"], {
+  const packed = spawnSync("tar", ["-czf", path.join(out, name), "-C", stage, "frontend", ".quadrant"], {
     encoding: "utf8",
     // Keeps macOS metadata files out of the archive.
     env: { ...process.env, COPYFILE_DISABLE: "1" },
@@ -201,6 +203,7 @@ function archive(base) {
   const commit = git(["rev-parse", "HEAD"], { cwd: ROOT, allowFailure: true });
   const manifest = {
     schema: 1,
+    layout: 2,
     t3code: version,
     file: name,
     size: bytes.length,
