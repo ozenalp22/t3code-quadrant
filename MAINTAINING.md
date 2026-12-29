@@ -16,7 +16,7 @@ A build takes T3 Code's source at one version, copies in `src/` and applies the 
 
 ## What happens by itself
 
-`.github/workflows/build.yml` runs every hour. It builds the newest Stable and Nightly that have no release here. A build has to pass types and lint, T3 Code's tests around our edits, four walkthroughs in a browser, and a run in the real, signed T3 Code app. Then it is published as `t3-v<version>`.
+`.github/workflows/build.yml` runs every hour. It builds the newest Stable and Nightly that have no release here. A build has to pass types and lint, T3 Code's tests around our edits, four walkthroughs in a browser, and a run in the real, signed T3 Code app. Then it is published as `v<version>`, named the way T3 Code names its own releases.
 
 When one fails, it opens an issue labelled `needs-porting` with the reason. People on that version see T3 Code's own interface until it is fixed. Each new Nightly is tried again, and the issue closes itself when one fits.
 

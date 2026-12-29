@@ -144,13 +144,18 @@ jobs:
       - name: Publish
         if: steps.get.outcome == 'success'
         run: |
-          tag="t3-v$VERSION"
-          case "$VERSION" in *-*) flags=(--prerelease --latest=false) ;; *) flags=(--latest) ;; esac
+          tag="v$VERSION"
+          # T3 Code's own pattern: a version for Stable, and the version with its commit for Nightly.
+          commit=$(gh api "repos/pingdotgg/t3code/commits/v$VERSION" --jq '.sha[0:12]')
+          case "$VERSION" in
+            *-*) flags=(--prerelease --latest=false) title="t3code-quadrant Nightly $VERSION ($commit)" ;;
+            *) flags=(--latest) title="t3code-quadrant v$VERSION" ;;
+          esac
           if ! gh release view "$tag" >/dev/null 2>&1; then
-            printf 'Quadrant for **T3 Code %s**. Every check passed, the real app included.\n\nQuadrant is unofficial. It is not affiliated with, endorsed by or maintained by T3 Tools, Inc.\n\nTo install: see the [README](https://github.com/%s#install). To check where the download came from: `gh attestation verify quadrant-%s.tar.gz -R %s`\n' \
-              "$VERSION" "$GITHUB_REPOSITORY" "$VERSION" "$GITHUB_REPOSITORY" > notes.md
+            printf 'The split view for **T3 Code %s**. Every check passed, the real app included. What T3 Code itself changed is in [its release notes](https://github.com/pingdotgg/t3code/releases/tag/v%s).\n\nQuadrant is unofficial. It is not affiliated with, endorsed by or maintained by T3 Tools, Inc.\n\nTo install: see the [README](https://github.com/%s#install). To check where the download came from: `gh attestation verify quadrant-%s.tar.gz -R %s`\n' \
+              "$VERSION" "$VERSION" "$GITHUB_REPOSITORY" "$VERSION" "$GITHUB_REPOSITORY" > notes.md
             # On main, not on this run's commit: GitHub refuses a tag there if a workflow changed since.
-            gh release create "$tag" --target main --title "For T3 Code $VERSION" --notes-file notes.md "${flags[@]}"
+            gh release create "$tag" --target main --title "$title" --notes-file notes.md "${flags[@]}"
           fi
           # The description goes last: updaters look for it, and it must not name a file that is not there.
           gh release upload "$tag" "dist/quadrant-$VERSION.tar.gz" --clobber

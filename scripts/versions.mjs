@@ -35,7 +35,7 @@ else {
   const published = new Set(
     JSON.parse(gh("api", `repos/${REPO}/releases?per_page=100`))
       .filter((release) => release.assets.some((asset) => asset.name === "quadrant.json"))
-      .map((release) => release.tag_name.replace(/^t3-v/, "")),
+      .map((release) => release.tag_name.replace(/^v/, "")),
   );
   // A version that already failed with this same Quadrant would fail again.
   const failed = JSON.parse(gh("issue", "list", "-R", REPO, "--label", "needs-porting", "--state", "open", "--json", "author,body,comments"))

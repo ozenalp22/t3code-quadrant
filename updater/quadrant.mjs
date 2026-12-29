@@ -95,7 +95,7 @@ async function download(address, timeout) {
 
 /** The published build for a version, or null when there is none. */
 async function findBuild(version) {
-  const base = `${RELEASES}/t3-v${version}`;
+  const base = `${RELEASES}/v${version}`;
   const response = await download(`${base}/quadrant.json`, 20_000);
   if (response.status === 404) return null;
   if (!response.ok) throw new Stop(`GitHub answered ${response.status}.`);

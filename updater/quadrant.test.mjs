@@ -56,8 +56,8 @@ async function setup(t) {
     spawnSync("tar", ["-czf", path.join(root, file), "-C", stage, "."]);
     const bytes = fs.readFileSync(path.join(root, file));
     const manifest = { schema: 1, t3code: version, file, size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex"), ...change };
-    releases.set(`/t3-v${version}/quadrant.json`, JSON.stringify(manifest));
-    releases.set(`/t3-v${version}/${file}`, bytes);
+    releases.set(`/v${version}/quadrant.json`, JSON.stringify(manifest));
+    releases.set(`/v${version}/${file}`, bytes);
   }
   const run = (args = ["update"], env = {}) =>
     new Promise((resolve) => {
@@ -82,7 +82,7 @@ test("installs the matching build, and then has nothing to do", async (t) => {
   assert.equal(shown(), "quadrant 0.1.18");
   requests.length = 0;
   assert.match((await run()).output, /up to date/);
-  assert.deepEqual(requests, ["/t3-v0.1.18/quadrant.json"]);
+  assert.deepEqual(requests, ["/v0.1.18/quadrant.json"]);
 });
 
 test("follows the app to a new version and to another channel", async (t) => {
@@ -179,7 +179,7 @@ test("refuses links in a download and downloads from elsewhere", async (t) => {
   publish("0.1.18", { evil: true });
   assert.match((await run()).output, /unexpected files/);
   assert.equal(shown(), "original 0.1.18");
-  releases.set("/t3-v0.1.18/quadrant.json", "redirect:https://example.com/quadrant.json");
+  releases.set("/v0.1.18/quadrant.json", "redirect:https://example.com/quadrant.json");
   assert.match((await run()).output, /Refusing to download from example\.com/);
 });
 
