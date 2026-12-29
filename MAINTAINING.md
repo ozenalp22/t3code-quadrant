@@ -28,6 +28,7 @@ A failed build also starts `.github/workflows/repair.yml`. Claude Code gets the 
 
 - **To turn it on**, run `claude setup-token` and save the token with `gh secret set CLAUDE_CODE_OAUTH_TOKEN`. It uses your Claude plan's limits. Without the secret, nothing is repaired.
 - **The agent only reads and edits.** T3 Code's code runs in a second job, which has no key and cannot publish. A repair that touches a test, a script or the updater is refused.
+- **To try it**, start `build.yml` on a branch where something does not fit. The repair is committed to that branch, and only `main` publishes.
 - **You can run it yourself:** `node scripts/repair.mjs <version> --log out/<version>/failure.txt`.
 
 ## Taking a release back

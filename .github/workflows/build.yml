@@ -133,6 +133,9 @@ jobs:
           cd dist
           test "$(jq -r .t3code quadrant.json)" = "$VERSION"
           echo "$(jq -r .sha256 quadrant.json)  $(jq -r .file quadrant.json)" | sha256sum -c -
+      - name: Only main publishes
+        if: steps.get.outcome == 'success' && github.ref != 'refs/heads/main'
+        run: echo "::error::The build passed, but only main publishes." && exit 1
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         if: steps.get.outcome == 'success'
         with:
@@ -162,7 +165,7 @@ jobs:
       # Only when Quadrant does not fit T3 Code: a lost download needs no repair.
       - name: Ask for a repair
         if: steps.get.outcome == 'failure' && hashFiles(format('out/{0}/repairable', matrix.version)) != ''
-        run: gh workflow run repair.yml -f version="$VERSION" -f run="$GITHUB_RUN_ID"
+        run: gh workflow run repair.yml --ref "$GITHUB_REF_NAME" -f version="$VERSION" -f run="$GITHUB_RUN_ID"
       # GitHub turns hourly runs off after 60 days without a commit, so each new version leaves one.
       - name: Note the version
         if: steps.get.outcome == 'success'
