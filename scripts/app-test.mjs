@@ -93,6 +93,14 @@ try {
   page = await until("the window loading", async () =>
     browser.contexts()[0].pages().find((candidate) => candidate.url().startsWith("t3code://")), 20_000);
   page.setDefaultTimeout(10_000);
+  // Four panes need more room than the screen of GitHub's Macs has, which also limits the window.
+  const [width, height] = [1440, 800];
+  if (await page.evaluate(([w, h]) => innerWidth < w || innerHeight < h, [width - 40, height - 60])) {
+    const session = await page.context().newCDPSession(page);
+    await session.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+    await until("the page getting its size", () => page.evaluate((w) => innerWidth === w, width));
+    console.log(`the screen is small, so the page is laid out at ${width} x ${height}`);
+  }
   const errors = [];
   page.on("pageerror", (error) => errors.push(String(error)));
   const row = (title) => page.locator(`[data-sidebar-row$=":${seed.ids[title]}"]`);
