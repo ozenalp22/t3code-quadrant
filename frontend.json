@@ -1,0 +1,9 @@
+{
+  "title": "Quadrant: four threads at once",
+  "description": "Tiles two, three or four live threads side by side. Drag them in from the sidebar, move and resize panes, zoom with a shortcut. For automatic updates on Mac, install from the README instead.",
+  "slug": "quadrant",
+  "kind": "component",
+  "install": {
+    "patches": "swapui"
+  }
+}
