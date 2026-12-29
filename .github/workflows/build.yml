@@ -21,7 +21,8 @@ on:
 permissions: {}
 
 concurrency:
-  group: build
+  # GitHub keeps one waiting run per group, so a run for one version gets its own.
+  group: build-${{ github.ref }}-${{ inputs.version }}
   cancel-in-progress: false
 
 jobs:
@@ -148,7 +149,8 @@ jobs:
           if ! gh release view "$tag" >/dev/null 2>&1; then
             printf 'Quadrant for **T3 Code %s**. Every check passed, the real app included.\n\nQuadrant is unofficial. It is not affiliated with, endorsed by or maintained by T3 Tools, Inc.\n\nTo install: see the [README](https://github.com/%s#install). To check where the download came from: `gh attestation verify quadrant-%s.tar.gz -R %s`\n' \
               "$VERSION" "$GITHUB_REPOSITORY" "$VERSION" "$GITHUB_REPOSITORY" > notes.md
-            gh release create "$tag" --target "$GITHUB_SHA" --title "For T3 Code $VERSION" --notes-file notes.md "${flags[@]}"
+            # On main, not on this run's commit: GitHub refuses a tag there if a workflow changed since.
+            gh release create "$tag" --target main --title "For T3 Code $VERSION" --notes-file notes.md "${flags[@]}"
           fi
           # The description goes last: updaters look for it, and it must not name a file that is not there.
           gh release upload "$tag" "dist/quadrant-$VERSION.tar.gz" --clobber
@@ -174,7 +176,8 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git pull --quiet --rebase origin main
           case "$VERSION" in *-*) channel=nightly ;; *) channel=stable ;; esac
-          jq --arg channel "$channel" --arg version "$VERSION" '.[$channel] = $version' supported.json > supported.next
+          newest=$({ jq -r --arg channel "$channel" '.[$channel]' supported.json; echo "$VERSION"; } | sort -V | tail -1)
+          jq --arg channel "$channel" --arg version "$newest" '.[$channel] = $version' supported.json > supported.next
           mv supported.next supported.json
           git add supported.json
           git diff --cached --quiet || { git commit --quiet -m "Supports T3 Code $VERSION"; git push --quiet origin HEAD:main; }
