@@ -63,7 +63,7 @@ ${log}
 What to know:
 - Files with conflict markers (<<<<<<<, >>>>>>>) are edits to T3 Code's files that no longer fit. "ours" is T3 Code's new code and "theirs" is Quadrant's. Keep what T3 Code's new version does, and add back what Quadrant's edit was for. Leave no markers.
 - If there are none, the edits went in, but T3 Code changed something they rely on. Find it from the output.
-- Quadrant's own files include apps/web/src/threadSplitStore.ts, apps/web/src/splitThreadRoute.ts, packages/client-runtime/src/state/threadSplit.ts, and in apps/web/src/components: chat/SplitThreadPanes.tsx, chat/SplitPaneHandover.tsx, chat/EmbeddedThread.tsx, chat/SplitThreadButton.tsx, chat/split*.ts, chat/useSplitPaneActions.ts, sidebar/SidebarSplitGroup.tsx and sidebar/SplitPlaceIcon.tsx.
+- Quadrant's own files include apps/web/src/threadSplitStore.ts, apps/web/src/splitThreadRoute.ts, apps/web/src/threadSplit.ts, and in apps/web/src/components: chat/SplitThreadPanes.tsx, chat/SplitPaneHandover.tsx, chat/EmbeddedThread.tsx, chat/SplitThreadButton.tsx, chat/split*.ts, chat/useSplitPaneActions.ts, sidebar/SidebarSplitGroup.tsx and sidebar/SplitPlaceIcon.tsx.
 - You can read and edit, but you cannot run anything. The checks run after you finish: types, lint, tests, a walkthrough in a browser, and the real app. So check types and call sites by reading them.
 - Change as little as you can. Do not change tests, do not remove a feature to make a check pass, do not add network requests, and do not edit T3 Code's files for any other reason.
 - If it cannot be done this way, change nothing and say why.

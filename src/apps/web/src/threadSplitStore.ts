@@ -16,7 +16,7 @@ import {
   type SplitCells,
   type SplitLines,
   type SplitPane,
-} from "@t3tools/client-runtime/state/thread-split";
+} from "./threadSplit";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as Atom from "effect/reactivity/Atom";
 

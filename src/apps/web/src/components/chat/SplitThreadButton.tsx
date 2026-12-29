@@ -5,7 +5,7 @@ import {
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
 import { threadLinkMatcher } from "@t3tools/client-runtime/thread-link-picker";
-import { splitCandidates, splitLayout } from "@t3tools/client-runtime/state/thread-split";
+import { splitCandidates, splitLayout } from "../../threadSplit";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { T, useGT } from "gt-react";
 import {

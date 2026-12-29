@@ -1,4 +1,4 @@
-import type { SplitEdge } from "@t3tools/client-runtime/state/thread-split";
+import type { SplitEdge } from "../../threadSplit";
 import { isMacPlatform } from "@t3tools/shared/keybindings";
 import { useEffect, useEffectEvent } from "react";
 

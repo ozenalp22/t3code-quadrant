@@ -761,15 +761,3 @@ index 9700044fcaf0e645b4de208b0f29c49f1f1e32b3..eefd1aa868771ca54df41077f52f2243
  }
  
  /**
-diff --git a/packages/client-runtime/package.json b/packages/client-runtime/package.json
-index 75225ca5a94e62feb4192b071d6b49f9157ed355..4410dd077bb97de5d5d62cc8aefb57765d5dbbf3 100644
---- a/packages/client-runtime/package.json
-+++ b/packages/client-runtime/package.json
-@@ -227,6 +227,7 @@
-     "./state/thread-undo": "./src/state/threadUndo.ts",
-     "./state/thread-settled": "./src/state/threadSettled.ts",
-     "./state/thread-search": "./src/state/threadSearch.ts",
-+    "./state/thread-split": "./src/state/threadSplit.ts",
-     "./state/thread-alert-kinds": "./src/state/threadAlertKinds.ts",
-     "./state/thread-visits": "./src/state/threadVisits.ts",
-     "./state/triage-target": "./src/state/triageTarget.ts",

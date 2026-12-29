@@ -12,7 +12,7 @@ const ROOT = path.resolve(import.meta.dirname, "..");
 const UPSTREAM = "https://github.com/pingdotgg/t3code.git";
 const SCENARIOS = ["grid", "input", "move", "keys"].map((name) => `scenarios/thread-split-${name}.e2e.ts`);
 const TESTS = [
-  "packages/client-runtime/src/state/threadSplit.test.ts",
+  "apps/web/src/threadSplit.test.ts",
   "apps/web/src/hooks/useHandleNewThread.test.ts",
   "apps/web/src/components/threadActionMenu.logic.test.ts",
   "apps/web/src/components/ChatView.browser.test.tsx",

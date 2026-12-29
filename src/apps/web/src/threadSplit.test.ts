@@ -1,7 +1,7 @@
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { describe, expect, it } from "vite-plus/test";
 
-import { scopeThreadRef } from "../environment/scoped.ts";
 import {
   addToSplit,
   areSplitCells,
@@ -19,7 +19,7 @@ import {
   type SplitCells,
   type SplitZone,
   type ThreadSplit,
-} from "./threadSplit.ts";
+} from "./threadSplit";
 
 const local = EnvironmentId.make("local");
 const refs = {

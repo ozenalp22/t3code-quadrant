@@ -15,7 +15,7 @@ import {
   type SplitAxis,
   type SplitLines,
   type SplitPane,
-} from "@t3tools/client-runtime/state/thread-split";
+} from "../../threadSplit";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";

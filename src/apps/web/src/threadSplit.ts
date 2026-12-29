@@ -1,10 +1,9 @@
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import { filterSearchableThreads } from "@t3tools/client-runtime/state/thread-search";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as Atom from "effect/reactivity/Atom";
-
-import { scopedThreadKey, scopeThreadRef } from "../environment/scoped.ts";
-import type { EnvironmentThreadShell } from "./models.ts";
-import { filterSearchableThreads } from "./threadSearch.ts";
 
 const MIN_CHAT_WIDTH = 400;
 const MIN_CHAT_HEIGHT = 280;
