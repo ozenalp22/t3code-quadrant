@@ -24,6 +24,8 @@ const TESTS = [
 ];
 
 class Stop extends Error {}
+/** Something around the build failed, such as a download, so no change to Quadrant would help. */
+class SetupStop extends Stop {}
 
 const { values: options, positionals } = parseArgs({
   allowPositionals: true,
@@ -44,7 +46,7 @@ const logs = path.join(out, "logs");
 
 function git(args, { cwd = source, allowFailure = false } = {}) {
   const result = spawnSync("git", args, { cwd, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
-  if (result.status !== 0 && !allowFailure) throw new Stop(`git ${args[0]} failed:\n${result.stderr.trim()}`);
+  if (result.status !== 0 && !allowFailure) throw new SetupStop(`git ${args[0]} failed:\n${result.stderr.trim()}`);
   return { ok: result.status === 0, text: result.stdout.trim(), error: result.stderr.trim() };
 }
 
@@ -63,7 +65,7 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
   });
 }
 
-async function step(label, command, args, { cwd = source, env, timeout = 900_000 } = {}) {
+async function step(label, command, args, { cwd = source, env, timeout = 900_000, isSetup = false } = {}) {
   const started = Date.now();
   const file = path.join(logs, `${label.toLowerCase().replaceAll(/[^a-z0-9]+/g, "-")}.log`);
   const log = fs.openSync(file, "w");
@@ -86,7 +88,7 @@ async function step(label, command, args, { cwd = source, env, timeout = 900_000
   console.log(`  ${code === 0 ? "✓" : "✗"} ${label} (${seconds}s)`);
   if (code === 0) return;
   const tail = fs.readFileSync(file, "utf8").trim().split("\n").slice(-40).join("\n");
-  throw new Stop(`${label} failed on T3 Code ${version}.\n\n${tail}`);
+  throw new (isSetup ? SetupStop : Stop)(`${label} failed on T3 Code ${version}.\n\n${tail}`);
 }
 
 async function together(steps) {
@@ -217,7 +219,13 @@ async function main() {
   const base = prepareSource();
   if (options["source-only"]) return;
   const filters = ["t3...", "@t3tools/scripts...", "@t3tools/web...", "./oxlint-plugin-t3code", "."];
-  await step("Dependencies", "pnpm", ["install", "--frozen-lockfile", ...filters.flatMap((name) => ["--filter", name])]);
+  await step("Dependencies", "pnpm", ["install", "--frozen-lockfile", ...filters.flatMap((name) => ["--filter", name])], { isSetup: true });
+  if (!options.quick) {
+    // The version T3 Code's tests use. It does nothing when this computer has it.
+    const folder = ["apps/web", "scripts"].map((name) => path.join(source, name)).find((name) => fs.existsSync(path.join(name, "node_modules/.bin/playwright")));
+    if (!folder) throw new Stop("T3 Code's tests no longer use Playwright, so build.mjs cannot get their browser.");
+    await step("Test browser", "playwright", ["install", "--only-shell", "chromium"], { cwd: folder, isSetup: true });
+  }
   const changed = git(["diff", "--name-only", "--diff-filter=d", `v${version}`, "HEAD"])
     .text.split("\n")
     .filter((file) => /\.tsx?$/.test(file));
@@ -252,6 +260,10 @@ try {
 } catch (error) {
   const message = error instanceof Stop ? error.message : error.stack;
   console.error(`\n${message}`);
-  if (fs.existsSync(out)) fs.writeFileSync(path.join(out, "failure.txt"), `${message}\n`);
+  if (fs.existsSync(out)) {
+    fs.writeFileSync(path.join(out, "failure.txt"), `${message}\n`);
+    // Starts the coding agent in the workflow.
+    if (error instanceof Stop && !(error instanceof SetupStop)) fs.writeFileSync(path.join(out, "repairable"), "yes\n");
+  }
   process.exitCode = 1;
 }

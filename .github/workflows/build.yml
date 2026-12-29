@@ -93,6 +93,7 @@ jobs:
           path: |
             out/${{ matrix.version }}/logs
             out/${{ matrix.version }}/failure.txt
+            out/${{ matrix.version }}/repairable
           retention-days: 14
 
   publish:
@@ -158,9 +159,9 @@ jobs:
       - name: Report
         if: always()
         run: node scripts/report.mjs "$VERSION" "${{ steps.get.outcome }}"
-      # Only when the build's own checks failed: a lost download or a full runner needs no repair.
+      # Only when Quadrant does not fit T3 Code: a lost download needs no repair.
       - name: Ask for a repair
-        if: steps.get.outcome == 'failure' && hashFiles(format('out/{0}/failure.txt', matrix.version)) != ''
+        if: steps.get.outcome == 'failure' && hashFiles(format('out/{0}/repairable', matrix.version)) != ''
         run: gh workflow run repair.yml -f version="$VERSION" -f run="$GITHUB_RUN_ID"
       # GitHub turns hourly runs off after 60 days without a commit, so each new version leaves one.
       - name: Note the version
