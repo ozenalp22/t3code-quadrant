@@ -1,0 +1,50 @@
+{
+  "$schema": "https://t3extensions.com/schema/frontend.json",
+  "name": "quadrant",
+  "title": "Quadrant",
+  "tagline": "See up to four live threads at once, tiled side by side.",
+  "description": "Drag threads from the sidebar into a split of two, three or four, from any mix of projects and machines. Move panes by their header, resize each row on its own, and zoom into one with a shortcut. The thread details, terminal and side panel follow the pane you click. With one pane it uses about as much CPU as T3 Code's own interface. Every build is made for one T3 Code version and tested in the real app. On a Mac, the installer in the README also follows T3 Code's updates by itself.",
+  "author": {
+    "name": "ozenalp22",
+    "handle": "@ozenalp22",
+    "url": "https://github.com/ozenalp22"
+  },
+  "repo": "https://github.com/ozenalp22/t3code-quadrant",
+  "t3Versions": [
+    "0.1.18"
+  ],
+  "tags": [
+    "split-view",
+    "layout",
+    "productivity",
+    "keyboard"
+  ],
+  "install": {
+    "type": "github-release",
+    "url": "https://github.com/ozenalp22/t3code-quadrant/releases/download/v0.1.18/quadrant-0.1.18.tar.gz",
+    "sha256": "ad7abba32d30687d7dd2235f880138f618b9d4ce1b6b7ba4cff7933a629c8e20",
+    "builds": {
+      "0.1.18": {
+        "url": "https://github.com/ozenalp22/t3code-quadrant/releases/download/v0.1.18/quadrant-0.1.18.tar.gz",
+        "sha256": "ad7abba32d30687d7dd2235f880138f618b9d4ce1b6b7ba4cff7933a629c8e20"
+      }
+    }
+  },
+  "highlights": [
+    "Two, three or four threads tile by themselves",
+    "Drag to place, swap and resize panes",
+    "Shortcuts to move between panes, zoom and close",
+    "Your split comes back after a restart"
+  ],
+  "screenshots": [
+    {
+      "src": "https://raw.githubusercontent.com/ozenalp22/t3code-quadrant/main/media/four-panes.webp",
+      "alt": "Four agents working in four panes, each on a different project"
+    },
+    {
+      "src": "https://raw.githubusercontent.com/ozenalp22/t3code-quadrant/main/media/four-panes-dark.webp",
+      "alt": "The same four panes in dark mode"
+    }
+  ],
+  "updatedAt": "2026-12-29"
+}
