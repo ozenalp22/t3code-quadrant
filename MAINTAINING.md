@@ -20,6 +20,8 @@ A build takes T3 Code's source at one version, copies in `src/` and applies the 
 
 When one fails, it opens an issue labelled `needs-porting` with the reason. People on that version see T3 Code's own interface until it is fixed. Each new Nightly is tried again, and the issue closes itself when one fits.
 
+If the machine is the problem, such as a download that failed, the same version is tried again every hour. No agent starts for that. An issue about it that stays open for a day means the workflow itself needs work.
+
 ### Repairs by a coding agent
 
 A failed build also starts `.github/workflows/repair.yml`. Claude Code gets the source and the reason, and adapts Quadrant. It has three attempts, each with the output of the last one. If a repair passes every check, it is committed and published like any other build. If none does, the issue says so and waits for you.

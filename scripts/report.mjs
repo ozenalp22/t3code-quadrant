@@ -23,10 +23,16 @@ const open = JSON.parse(gh(["issue", "list", "-R", REPO, "--label", "needs-porti
 if (outcome === "success") {
   if (open) gh(["issue", "close", String(open.number), "-R", REPO, "--comment", `Fits again since T3 Code ${version}. [Build](${run})`]);
 } else {
-  const file = path.resolve(import.meta.dirname, "../out", version, "failure.txt");
+  const folder = path.resolve(import.meta.dirname, "../out", version);
+  const file = path.join(folder, "failure.txt");
+  // Only a version that Quadrant does not fit is marked as failed. A lost download or a broken
+  // machine is not Quadrant's fault, so the next hour tries that version again.
+  const misfit = fs.existsSync(path.join(folder, "repairable"));
   const reason = fs.existsSync(file) ? fs.readFileSync(file, "utf8").slice(0, 12_000) : "The build stopped before it could say why.";
   const body = [
-    `**T3 Code ${version}** does not work with Quadrant yet. People on it see T3 Code's own interface until it does.`,
+    misfit
+      ? `**T3 Code ${version}** does not work with Quadrant yet. People on it see T3 Code's own interface until it does.`
+      : `The build for **T3 Code ${version}** could not finish, for a reason outside Quadrant. It is tried again every hour. If this stays open for a day, the build itself needs fixing.`,
     "",
     `[Full log](${run})`,
     "",
@@ -37,10 +43,12 @@ if (outcome === "success") {
     "",
     "How to fix it: [MAINTAINING.md](../blob/main/MAINTAINING.md)",
     "",
-    `<!-- ${version}@${fingerprint()} -->`,
+    ...(misfit ? [`<!-- ${version}@${fingerprint()} -->`] : []),
   ].join("\n");
-  if (open) gh(["issue", "comment", String(open.number), "-R", REPO, "--body-file", "-"], body);
-  else {
+  if (open) {
+    // An hourly retry that fails the same way adds nothing to read.
+    if (misfit) gh(["issue", "comment", String(open.number), "-R", REPO, "--body-file", "-"], body);
+  } else {
     gh(["label", "create", "needs-porting", "-R", REPO, "--color", "D93F0B", "--description", "Quadrant does not fit a T3 Code version", "--force"]);
     gh(["issue", "create", "-R", REPO, "--title", title, "--label", "needs-porting", "--body-file", "-"], body);
   }
