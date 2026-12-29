@@ -1,0 +1,333 @@
+// Records the README's clips. scripts/demo/record.mjs puts this in place and removes it.
+/// <reference lib="dom" />
+import * as fs from "node:fs";
+import { createRequire } from "node:module";
+import * as path from "node:path";
+
+import { T3_HOME } from "../e2e.config.ts";
+import { test, WEB } from "./t3.ts";
+
+const OUT = __OUT__;
+const ONLY: readonly string[] = __ONLY__;
+const WIDTH = 1280;
+const HEIGHT = 760;
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const { chromium } = createRequire(
+  fs.realpathSync(path.join(import.meta.dirname, "../node_modules/@e2e-dev/web/package.json")),
+)("playwright-core");
+
+// A pointer and key captions, since a page's picture has neither.
+const overlay = () => {
+  const start = () => {
+    const layer = document.createElement("div");
+    layer.style.cssText = "position:fixed;inset:0;pointer-events:none;z-index:2147483647";
+    layer.innerHTML =
+      '<svg id="demo-pointer" width="26" height="26" viewBox="0 0 24 24" style="position:absolute;left:-60px;top:-60px;filter:drop-shadow(0 2px 3px rgb(0 0 0/.35))"><path d="M5 3l14 8.2-6.3 1.5L9.4 19z" fill="#111" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/></svg>' +
+      '<div id="demo-keys" style="position:absolute;left:50%;bottom:34px;transform:translateX(-50%);display:flex;gap:8px;opacity:0;transition:opacity .15s;padding:12px 16px;border-radius:16px;background:rgb(15 18 34/.9);box-shadow:0 10px 30px rgb(0 0 0/.3);font:600 19px -apple-system,system-ui,sans-serif;color:#fff"></div>';
+    // The details card names the editors on the Mac that records this.
+    const style = document.createElement("style");
+    style.textContent = "[data-thread-details-panel]{visibility:hidden}";
+    document.documentElement.append(layer, style);
+    // Folder paths name the person who records this.
+    const hidePaths = (root: Node) => {
+      const texts = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      for (let text = root.nodeType === Node.TEXT_NODE ? root : texts.nextNode(); text; text = texts.nextNode()) {
+        const shown = text.nodeValue ?? "";
+        const safe = shown.replace(/\/(?:Users|home)\/\S*\/(storefront|billing-api|docs-site|mobile-app)/g, "~/code/$1");
+        if (safe !== shown) text.nodeValue = safe;
+      }
+    };
+    new MutationObserver((changes) => {
+      for (const change of changes) {
+        if (change.type === "characterData") hidePaths(change.target);
+        for (const node of change.addedNodes) hidePaths(node);
+      }
+    }).observe(document.documentElement, { childList: true, characterData: true, subtree: true });
+    const pointer = layer.querySelector<SVGElement>("#demo-pointer")!;
+    window.addEventListener("mousemove", (event) => {
+      pointer.style.left = `${event.clientX - 5}px`;
+      pointer.style.top = `${event.clientY - 3}px`;
+    }, true);
+    window.addEventListener("mousedown", () => (pointer.style.transform = "scale(.86)"), true);
+    window.addEventListener("mouseup", () => (pointer.style.transform = ""), true);
+    const keys = layer.querySelector<HTMLElement>("#demo-keys")!;
+    (window as any).demoKeys = (list: string[] | null, note = "") => {
+      if (list) {
+        keys.replaceChildren(
+          ...list.map((text) => {
+            const key = document.createElement("span");
+            key.textContent = text;
+            key.style.cssText = "padding:3px 11px;border-radius:8px;background:rgb(255 255 255/.16)";
+            return key;
+          }),
+          ...(note ? [Object.assign(document.createElement("span"), { textContent: note, style: "padding:3px 4px;font-weight:500;opacity:.8" })] : []),
+        );
+      }
+      keys.style.opacity = list ? "1" : "0";
+    };
+  };
+  if (document.body) start();
+  else addEventListener("DOMContentLoaded", start);
+};
+
+test("README clips", WEB, async ({ t3, browser }) => {
+  const threads = {} as Record<string, { threadId: string }>;
+  for (const [project, title, prompt, model] of [
+    ["mobile-app", "Offline sync", "Let people edit notes offline", "bench-stream"],
+    ["docs-site", "Quickstart rewrite", "The quickstart is too long. Can you fix it?", "bench-heavy"],
+    ["billing-api", "Webhook retries", "Retry failed webhooks", "command-output"],
+    ["storefront", "Checkout layout", "The order summary jumps while it loads", "showcase"],
+  ] as const) {
+    const folder = await t3.project(project, { "package.json": "{}" });
+    threads[title] = await t3.thread({ project: folder, title, messages: [prompt], model });
+  }
+  await t3.open();
+  const base = await browser.evaluate(() => location.origin);
+  const credential = fs.readFileSync(path.join(T3_HOME, "browser-dev-token"), "utf8");
+  const signedIn = await fetch(`${base}/api/auth/browser-session`, {
+    method: "POST",
+    headers: { "content-type": "application/json", origin: base },
+    body: JSON.stringify({ credential }),
+  });
+  if (!signedIn.ok) throw new Error(`sign-in answered ${signedIn.status}`);
+  const cookies = signedIn.headers.getSetCookie().map((text) => {
+    const [pair = ""] = text.split(";");
+    const at = pair.indexOf("=");
+    return { name: pair.slice(0, at), value: pair.slice(at + 1), url: base };
+  });
+  const environmentId = ((await (await fetch(`${base}/.well-known/t3/environment`)).json()) as { environmentId: string }).environmentId;
+
+  const chrome = await chromium.launch();
+  const key = (title: string) => `:${threads[title]!.threadId}`;
+  const pane = (title: string) => `[data-split-pane$="${key(title)}"]`;
+  const row = (title: string) => `[data-sidebar-row$="${key(title)}"]`;
+
+  async function clip(
+    name: string,
+    options: { dark?: boolean; before?: (stage: Stage) => Promise<void> },
+    play: (stage: Stage) => Promise<void>,
+  ) {
+    if (ONLY.length > 0 && !ONLY.includes(name)) return;
+    const context = await chrome.newContext({
+      viewport: { width: WIDTH, height: HEIGHT },
+      deviceScaleFactor: 2,
+      colorScheme: options.dark ? "dark" : "light",
+    });
+    await context.addCookies(cookies);
+    await context.addInitScript(overlay);
+    await context.addInitScript(() => {
+      localStorage.setItem("t3code:thread-split:v1", localStorage.getItem("t3code:thread-split:v1") ?? "[]");
+    });
+    const page = await context.newPage();
+    const stage = new Stage(page);
+    await page.goto(`${base}/${environmentId}/${encodeURIComponent(threads["Checkout layout"]!.threadId)}`);
+    await page.locator(pane("Checkout layout")).waitFor({ timeout: 30_000 });
+    await wait(1500);
+    await options.before?.(stage);
+    await wait(500);
+    const folder = path.join(OUT, name);
+    fs.mkdirSync(folder, { recursive: true });
+    const session = await context.newCDPSession(page);
+    const frames: { file: string; at: number }[] = [];
+    session.on("Page.screencastFrame", (frame: { data: string; sessionId: number; metadata: { timestamp: number } }) => {
+      const file = `${String(frames.length).padStart(5, "0")}.jpg`;
+      frames.push({ file, at: frame.metadata.timestamp });
+      fs.writeFileSync(path.join(folder, file), Buffer.from(frame.data, "base64"));
+      void session.send("Page.screencastFrameAck", { sessionId: frame.sessionId }).catch(() => {});
+    });
+    await session.send("Page.startScreencast", { format: "jpeg", quality: 92, maxWidth: WIDTH * 2, maxHeight: HEIGHT * 2, everyNthFrame: 1 });
+    const started = Date.now() / 1000;
+    await play(stage);
+    const ended = Date.now() / 1000;
+    await session.send("Page.stopScreencast");
+    fs.writeFileSync(path.join(folder, "frames.json"), JSON.stringify({ started, ended, frames }));
+    console.log(`${name}: ${frames.length} frames in ${(ended - started).toFixed(1)}s`);
+    await context.close();
+  }
+
+  class Stage {
+    private x = WIDTH * 0.62;
+    private y = HEIGHT * 0.62;
+    constructor(readonly page: any) {}
+    async move(x: number, y: number, ms = 650) {
+      const [fromX, fromY] = [this.x, this.y];
+      const start = Date.now();
+      for (;;) {
+        const t = Math.min(1, (Date.now() - start) / ms);
+        const eased = t < 0.5 ? 4 * t ** 3 : 1 - (-2 * t + 2) ** 3 / 2;
+        this.x = fromX + (x - fromX) * eased;
+        this.y = fromY + (y - fromY) * eased;
+        await this.page.mouse.move(this.x, this.y);
+        if (t === 1) return;
+        await wait(12);
+      }
+    }
+    hidePointer() {
+      return this.page.evaluate(() => (document.querySelector<SVGElement>("#demo-pointer")!.style.opacity = "0"));
+    }
+    async at(selector: string, fx = 0.5, fy = 0.5) {
+      const box = await this.page.locator(selector).first().boundingBox();
+      return { x: box.x + box.width * fx, y: box.y + box.height * fy };
+    }
+    async to(selector: string, fx = 0.5, fy = 0.5, ms?: number) {
+      const spot = await this.at(selector, fx, fy);
+      await this.move(spot.x, spot.y, ms);
+    }
+    async click(selector: string, fx = 0.5, fy = 0.5) {
+      await this.to(selector, fx, fy);
+      await wait(120);
+      await this.page.mouse.down();
+      await wait(70);
+      await this.page.mouse.up();
+    }
+    async drag(from: string, to: { x: number; y: number }, fx = 0.3, fy = 0.5, hold = 550) {
+      await this.to(from, fx, fy);
+      await wait(200);
+      await this.page.mouse.down();
+      await wait(120);
+      await this.move(to.x, to.y, 900);
+      await wait(hold);
+      await this.page.mouse.up();
+      await wait(450);
+    }
+    async press(combination: string, keys: string[], note: string, after = 900) {
+      await this.page.evaluate(([list, text]: [string[], string]) => (window as any).demoKeys(list, text), [keys, note]);
+      await wait(350);
+      await this.page.keyboard.press(combination);
+      await wait(after);
+      await this.page.evaluate(() => (window as any).demoKeys(null));
+      await wait(200);
+    }
+    async type(text: string) {
+      for (const letter of text) {
+        await this.page.keyboard.type(letter);
+        await wait(24);
+      }
+    }
+    async four() {
+      await this.quick("Webhook retries", "Checkout layout", 0.95, 0.4);
+      await this.quick("Quickstart rewrite", "Checkout layout", 0.5, 0.75);
+      await this.quick("Offline sync", "Webhook retries", 0.5, 0.75);
+      await this.page.mouse.move(this.x, this.y);
+      await wait(900);
+    }
+    async quick(title: string, onto: string, fx: number, fy: number) {
+      const from = await this.at(row(title), 0.3);
+      const target = await this.at(pane(onto), fx, fy);
+      await this.page.mouse.move(from.x, from.y);
+      await this.page.mouse.down();
+      await this.page.mouse.move(from.x + 12, from.y + 8, { steps: 3 });
+      await this.page.mouse.move(target.x, target.y, { steps: 6 });
+      await this.page.mouse.up();
+      await this.page.locator(pane(title)).waitFor();
+      await wait(250);
+    }
+    composer(title: string) {
+      return `${pane(title)} [data-workspace-area="composer"] [contenteditable="true"]`;
+    }
+    /** Sends the next message, which plays the live part of that conversation. */
+    async send(title: string, text: string) {
+      await this.page.locator(this.composer(title)).first().click();
+      await this.page.keyboard.type(text);
+      await this.page.keyboard.press("Enter");
+    }
+  }
+
+  const spot = async (stage: Stage, title: string, fx: number, fy: number) => stage.at(pane(title), fx, fy);
+
+  // Every thread's second turn plays once per recording, so only the first clip that needs it gets it live.
+  await clip("hero", {
+    before: async (stage) => {
+      await stage.four();
+      await stage.send("Offline sync", "Run the offline tests");
+      await stage.send("Quickstart rewrite", "Check the links too");
+      await stage.send("Webhook retries", "Show me the migration");
+      await stage.send("Checkout layout", "Yes, do the promo field");
+      await stage.hidePointer();
+    },
+  }, async (stage) => {
+    await wait(11_000);
+  });
+  // The other clips start from finished answers.
+  await wait(6000);
+
+  await clip("tile", { before: async (stage) => {
+    await stage.page.mouse.move(WIDTH * 0.62, HEIGHT * 0.5);
+  } }, async (stage) => {
+    await wait(500);
+    await stage.drag(row("Webhook retries"), await spot(stage, "Checkout layout", 0.92, 0.42));
+    await stage.drag(row("Quickstart rewrite"), await spot(stage, "Checkout layout", 0.5, 0.74));
+    await stage.drag(row("Offline sync"), await spot(stage, "Webhook retries", 0.5, 0.74));
+    await stage.move(WIDTH * 0.62, HEIGHT * 0.5);
+    await wait(1400);
+  });
+
+  const header = (title: string) => `${pane(title)} [data-split-pane-header] > :first-child`;
+  const divider = (axis: string, part: string) => `[data-split-divider="${axis}"][data-split-divider-part="${part}"]`;
+  await clip("arrange", { before: (stage) => stage.four() }, async (stage) => {
+    await wait(400);
+    await stage.drag(header("Offline sync"), await spot(stage, "Checkout layout", 0.5, 0.5), 0.12);
+    await wait(500);
+    const box = await stage.page.locator("[data-thread-split-main]").boundingBox();
+    await stage.drag(divider("column", "0"), { x: box.x + box.width * 0.66, y: box.y + box.height * 0.25 }, 0.5, 0.5, 150);
+    await stage.drag(divider("column", "1"), { x: box.x + box.width * 0.36, y: box.y + box.height * 0.75 }, 0.5, 0.5, 150);
+    await stage.drag(divider("row", "01"), { x: box.x + box.width * 0.5, y: box.y + box.height * 0.6 }, 0.5, 0.5, 150);
+    await wait(1200);
+  });
+
+  await clip("keyboard", { dark: true, before: async (stage) => {
+    await stage.four();
+    await stage.page.locator(stage.composer("Checkout layout")).first().click();
+    await stage.hidePointer();
+  } }, async (stage) => {
+    await wait(600);
+    await stage.press("Meta+Alt+ArrowRight", ["⌘", "⌥", "→"], "Go to a pane");
+    await stage.press("Meta+Alt+ArrowDown", ["⌘", "⌥", "↓"], "Go to a pane");
+    await stage.press("Meta+Alt+Shift+ArrowLeft", ["⌘", "⌥", "⇧", "←"], "Move the pane", 1100);
+    await stage.press("Meta+Alt+z", ["⌘", "⌥", "Z"], "Zoom", 1700);
+    await stage.press("Meta+Alt+z", ["⌘", "⌥", "Z"], "Back to the split", 1300);
+    await stage.press("Meta+Backslash", ["⌘", "\\"], "Close the pane", 1200);
+  });
+
+  await clip("new-thread", { before: async (stage) => {
+    await stage.quick("Webhook retries", "Checkout layout", 0.95, 0.4);
+    await stage.hidePointer();
+    await wait(600);
+  } }, async (stage) => {
+    await wait(500);
+    await stage.press("Meta+n", ["⌘", "N"], "New thread", 1100);
+    const palette = stage.page.locator('[role="dialog"]');
+    if (await palette.isVisible().catch(() => false)) {
+      await stage.page.keyboard.press("Enter");
+      await wait(1000);
+    }
+    await stage.type("Add a gift note to the order summary");
+    await wait(1600);
+  });
+
+  await clip("sidebar", { before: (stage) => stage.four() }, async (stage) => {
+    const splitRow = (title: string) => `[data-split-row$="${key(title)}"] button`;
+    await wait(400);
+    await stage.click(splitRow("Webhook retries"), 0.5, 0.5);
+    await wait(900);
+    await stage.click(splitRow("Quickstart rewrite"), 0.5, 0.5);
+    await wait(900);
+    await stage.drag(splitRow("Offline sync"), await spot(stage, "Checkout layout", 0.5, 0.45), 0.5, 0.5);
+    await wait(1300);
+  });
+
+  await clip("terminal", { before: (stage) => stage.four() }, async (stage) => {
+    await wait(400);
+    await stage.click(`${pane("Webhook retries")} [aria-label="Open terminal"]`);
+    await stage.page.locator("[data-thread-terminal-drawer]").first().waitFor();
+    await wait(1100);
+    await stage.type("git status");
+    await stage.page.keyboard.press("Enter");
+    await wait(1700);
+    await stage.click('[aria-label="Toggle terminal drawer"]');
+    await wait(1000);
+    await stage.click(`${pane("Offline sync")} [aria-label="Open right panel"]`);
+    await wait(1900);
+  });
+  await chrome.close();
+});

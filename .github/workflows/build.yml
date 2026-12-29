@@ -1,0 +1,176 @@
+name: Build
+
+# Every hour: builds the newest T3 Code nightly and stable release that Quadrant has no build for.
+# Nothing is published unless every check passes, the real app included.
+on:
+  schedule:
+    - cron: "23 * * * *"
+  push:
+    branches: [main]
+    paths: ["src/**", "patches/**", "updater/**", "scripts/build.mjs", "scripts/app-test.mjs"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "One T3 Code version, such as 0.1.18. Empty builds what is missing."
+        default: ""
+      rebuild:
+        description: "Build the newest versions again"
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: build
+  cancel-in-progress: false
+
+jobs:
+  versions:
+    if: github.repository == 'ozenalp22/t3code-quadrant'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
+    outputs:
+      versions: ${{ steps.find.outputs.versions }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: find
+        run: node scripts/versions.mjs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          REBUILD: ${{ inputs.rebuild || github.event_name == 'push' }}
+
+  # Only reads. It runs T3 Code's and its dependencies' code, so it gets no way to publish.
+  build:
+    needs: versions
+    if: needs.versions.outputs.versions != '[]'
+    name: T3 Code ${{ matrix.version }}
+    runs-on: macos-15
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ${{ fromJSON(needs.versions.outputs.versions) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 12.26.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Get the T3 Code app
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ matrix.version }}
+        run: sh scripts/get-app.sh "$VERSION"
+      - name: Build and check
+        env:
+          VERSION: ${{ matrix.version }}
+        run: node scripts/build.mjs "$VERSION" --app "$T3_APP"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: success()
+        with:
+          name: build-${{ matrix.version }}
+          path: |
+            out/${{ matrix.version }}/quadrant.json
+            out/${{ matrix.version }}/quadrant-*.tar.gz
+          retention-days: 3
+          compression-level: 0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: logs-${{ matrix.version }}
+          path: |
+            out/${{ matrix.version }}/logs
+            out/${{ matrix.version }}/failure.txt
+          retention-days: 14
+
+  publish:
+    needs: [versions, build]
+    if: always() && needs.versions.outputs.versions != '' && needs.versions.outputs.versions != '[]' && !cancelled()
+    name: Publish ${{ matrix.version }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      issues: write
+      id-token: write
+      attestations: write
+      # Starts repair.yml.
+      actions: write
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        version: ${{ fromJSON(needs.versions.outputs.versions) }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ matrix.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Get the build
+        id: get
+        continue-on-error: true
+        run: gh run download "$GITHUB_RUN_ID" -n "build-$VERSION" -D dist
+      - name: Get the reason it failed
+        if: steps.get.outcome == 'failure'
+        continue-on-error: true
+        run: gh run download "$GITHUB_RUN_ID" -n "logs-$VERSION" -D "out/$VERSION"
+      - name: Check the build
+        if: steps.get.outcome == 'success'
+        run: |
+          cd dist
+          test "$(jq -r .t3code quadrant.json)" = "$VERSION"
+          echo "$(jq -r .sha256 quadrant.json)  $(jq -r .file quadrant.json)" | sha256sum -c -
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: steps.get.outcome == 'success'
+        with:
+          subject-path: dist/*
+      - name: Publish
+        if: steps.get.outcome == 'success'
+        run: |
+          tag="t3-v$VERSION"
+          case "$VERSION" in *-*) flags=(--prerelease --latest=false) ;; *) flags=(--latest) ;; esac
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            printf 'Quadrant for **T3 Code %s**. Every check passed, the real app included.\n\nQuadrant is unofficial. It is not affiliated with, endorsed by or maintained by T3 Tools, Inc.\n\nTo install: see the [README](https://github.com/%s#install). To check where the download came from: `gh attestation verify quadrant-%s.tar.gz -R %s`\n' \
+              "$VERSION" "$GITHUB_REPOSITORY" "$VERSION" "$GITHUB_REPOSITORY" > notes.md
+            gh release create "$tag" --target "$GITHUB_SHA" --title "For T3 Code $VERSION" --notes-file notes.md "${flags[@]}"
+          fi
+          # The description goes last: updaters look for it, and it must not name a file that is not there.
+          gh release upload "$tag" "dist/quadrant-$VERSION.tar.gz" --clobber
+          gh release upload "$tag" dist/quadrant.json --clobber
+      - name: Keep the last 12 nightlies
+        if: steps.get.outcome == 'success'
+        run: |
+          gh release list --limit 200 --json tagName,publishedAt \
+            --jq '[.[] | select(.tagName | contains("-nightly."))] | sort_by(.publishedAt) | reverse | .[12:][].tagName' |
+            while read -r old; do gh release delete "$old" --yes --cleanup-tag; done
+      - name: Report
+        if: always()
+        run: node scripts/report.mjs "$VERSION" "${{ steps.get.outcome }}"
+      # Only when the build's own checks failed: a lost download or a full runner needs no repair.
+      - name: Ask for a repair
+        if: steps.get.outcome == 'failure' && hashFiles(format('out/{0}/failure.txt', matrix.version)) != ''
+        run: gh workflow run repair.yml -f version="$VERSION" -f run="$GITHUB_RUN_ID"
+      # GitHub turns hourly runs off after 60 days without a commit, so each new version leaves one.
+      - name: Note the version
+        if: steps.get.outcome == 'success'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git pull --quiet --rebase origin main
+          case "$VERSION" in *-*) channel=nightly ;; *) channel=stable ;; esac
+          jq --arg channel "$channel" --arg version "$VERSION" '.[$channel] = $version' supported.json > supported.next
+          mv supported.next supported.json
+          git add supported.json
+          git diff --cached --quiet || { git commit --quiet -m "Supports T3 Code $VERSION"; git push --quiet origin HEAD:main; }

@@ -1,0 +1,90 @@
+{
+  "de": {
+    "3346ac870da9ce10": "Geteilte Ansicht",
+    "272c31b916ebbf98": "Nebeneinander",
+    "aec2b4ef9851e05d": "Untereinander",
+    "a0d8dd62d1ad2db8": "Geteilte Ansicht beenden",
+    "31a015355ca74dc7": "Thread nicht verfügbar",
+    "b00b84fd46d9ecba": "In geteilter Ansicht öffnen"
+  },
+  "en": {
+    "3346ac870da9ce10": "Split view",
+    "272c31b916ebbf98": "Side by side",
+    "aec2b4ef9851e05d": "Stack vertically",
+    "a0d8dd62d1ad2db8": "Exit split view",
+    "31a015355ca74dc7": "Thread unavailable",
+    "b00b84fd46d9ecba": "Open in split view"
+  },
+  "es": {
+    "3346ac870da9ce10": "Vista dividida",
+    "272c31b916ebbf98": "En paralelo",
+    "aec2b4ef9851e05d": "En vertical",
+    "a0d8dd62d1ad2db8": "Salir de la vista dividida",
+    "31a015355ca74dc7": "Hilo no disponible",
+    "b00b84fd46d9ecba": "Abrir en vista dividida"
+  },
+  "fr": {
+    "3346ac870da9ce10": "Vue fractionnée",
+    "272c31b916ebbf98": "Côte à côte",
+    "aec2b4ef9851e05d": "Superposer",
+    "a0d8dd62d1ad2db8": "Quitter la vue fractionnée",
+    "31a015355ca74dc7": "Fil indisponible",
+    "b00b84fd46d9ecba": "Ouvrir en vue fractionnée"
+  },
+  "ja": {
+    "3346ac870da9ce10": "分割表示",
+    "272c31b916ebbf98": "左右に分割",
+    "aec2b4ef9851e05d": "上下に分割",
+    "a0d8dd62d1ad2db8": "分割表示を終了",
+    "31a015355ca74dc7": "スレッドを利用できません",
+    "b00b84fd46d9ecba": "分割表示で開く"
+  },
+  "ko": {
+    "3346ac870da9ce10": "분할 보기",
+    "272c31b916ebbf98": "좌우",
+    "aec2b4ef9851e05d": "상하",
+    "a0d8dd62d1ad2db8": "분할 보기 종료",
+    "31a015355ca74dc7": "스레드를 사용할 수 없음",
+    "b00b84fd46d9ecba": "분할 보기로 열기"
+  },
+  "pl": {
+    "3346ac870da9ce10": "Widok podzielony",
+    "272c31b916ebbf98": "Obok siebie",
+    "aec2b4ef9851e05d": "Jeden pod drugim",
+    "a0d8dd62d1ad2db8": "Zamknij widok podzielony",
+    "31a015355ca74dc7": "Wątek niedostępny",
+    "b00b84fd46d9ecba": "Otwórz w widoku podzielonym"
+  },
+  "pt-BR": {
+    "3346ac870da9ce10": "Visualização dividida",
+    "272c31b916ebbf98": "Lado a lado",
+    "aec2b4ef9851e05d": "Em vertical",
+    "a0d8dd62d1ad2db8": "Sair da visualização dividida",
+    "31a015355ca74dc7": "Thread indisponível",
+    "b00b84fd46d9ecba": "Abrir em visualização dividida"
+  },
+  "ru": {
+    "3346ac870da9ce10": "Разделённый вид",
+    "272c31b916ebbf98": "Рядом",
+    "aec2b4ef9851e05d": "Друг над другом",
+    "a0d8dd62d1ad2db8": "Выйти из разделённого вида",
+    "31a015355ca74dc7": "Тред недоступен",
+    "b00b84fd46d9ecba": "Открыть в разделённом виде"
+  },
+  "sv": {
+    "3346ac870da9ce10": "Delad vy",
+    "272c31b916ebbf98": "Sida vid sida",
+    "aec2b4ef9851e05d": "Ovanpå varandra",
+    "a0d8dd62d1ad2db8": "Avsluta delad vy",
+    "31a015355ca74dc7": "Tråden är inte tillgänglig",
+    "b00b84fd46d9ecba": "Öppna i delad vy"
+  },
+  "zh": {
+    "3346ac870da9ce10": "分屏视图",
+    "272c31b916ebbf98": "并排",
+    "aec2b4ef9851e05d": "上下排列",
+    "a0d8dd62d1ad2db8": "退出分屏视图",
+    "31a015355ca74dc7": "会话不可用",
+    "b00b84fd46d9ecba": "在分屏视图中打开"
+  }
+}
