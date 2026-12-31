@@ -1,0 +1,774 @@
+diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
+index 86449c2a7ce12b25717a22a39e45b42e5e608e7f..a3d7fecd5db9024b5f0cdb878e138c3c99b06037 100644
+--- a/apps/web/src/components/ChatView.tsx
++++ b/apps/web/src/components/ChatView.tsx
+@@ -98,6 +98,7 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+ import type { PreviewAnnotationPayload } from "@t3tools/contracts/ipc";
+ import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+ import {
++  isListedThreadLineage,
+   missingWorkspacePath,
+   WORKSPACE_MISSING_ERROR_CODE,
+ } from "@t3tools/contracts/orchestrationV2";
+@@ -400,6 +401,8 @@ import { ProviderSubagentBar } from "./chat/ProviderSubagentBar";
+ import { getTriggerDisplayModelName } from "./chat/providerIconUtils";
+ import { resolveScrollToEndClearance } from "./composerFooterLayout";
+ import { ChatHeader } from "./chat/ChatHeader";
++import { SplitThreadPanes } from "./chat/SplitThreadPanes";
++import { useSplitPaneActionHandler } from "./chat/useSplitPaneActions";
+ import { useSideChat } from "./chat/useSideChat";
+ import { sideThreadComposer, sideThreadKindOf } from "@t3tools/client-runtime/side-thread";
+ import { useOpenSurfaceInMainView } from "../hooks/useOpenSurfaceInMainView";
+@@ -3422,6 +3425,7 @@ export default function ChatView(props: ChatViewProps) {
+     enabled: activeThreadId !== null && !backgroundThread,
+     embedded,
+     composerElement: composerOverlayElement,
++    openSurface: parentPanel?.openSurface,
+     keybindings,
+     scriptKeybindings,
+     getShortcutContext,
+@@ -3535,6 +3539,20 @@ export default function ChatView(props: ChatViewProps) {
+   ]);
+ 
+   usePasteToFocusComposer(embedded ? null : activeThreadId, composerRef);
++  useSplitPaneActionHandler(
++    embedded || backgroundThread || poppedOut || !isServerThread ? null : activeThreadRef,
++    (action) => {
++      if (action.kind === "tool-diff") onOpenToolDiffStable(action.target);
++      else if (action.kind === "shell-command") runShellCommandStable(action.command);
++      else if (action.surface === "terminal") {
++        if (!terminalUiState.terminalOpen) toggleTerminalVisibilityStable();
++      } else if (action.surface === "panel") {
++        if (!rightPanelOpen) toggleRightPanelStable();
++      } else if (action.surface === "diff") {
++        if (!diffOpen) rightPanelShortcuts["diff.toggle"]();
++      } else if (!threadPanelOpen) toggleThreadPanelStable();
++    },
++  );
+   // A delegated task is a remote thread's subagent.
+   const isSubagentThread =
+     activeThread?.lineage.relationshipToParent === "subagent" || delegatedFrom !== null;
+@@ -4217,6 +4235,12 @@ export default function ChatView(props: ChatViewProps) {
+   } = activeThread;
+   const detailsTaskList = embedded ? null : findLatestTaskList(serverProjection);
+ 
++  const splitMain =
++    !embedded &&
++    !poppedOut &&
++    (isServerThread ? isListedThreadLineage(activeThread.lineage) : draftId !== null)
++      ? routeThreadRef
++      : null;
+   const content = (
+     <div
+       ref={setWorkspaceLayoutElement}
+@@ -4267,6 +4291,7 @@ export default function ChatView(props: ChatViewProps) {
+             {!rightPanelControlsAtRoot && !rightPanelControlsInPanel ? panelLayoutControls : null}
+             {inlineRightPanelOwnsTitleBar ? threadPanelHeaderControl : null}
+             <ChatHeader
++              splitEnabled={splitMain !== null}
+               activeThreadEnvironmentId={activeThread.environmentId}
+               activeThreadId={activeThread.id}
+               isServerThread={isServerThread}
+@@ -4293,7 +4318,7 @@ export default function ChatView(props: ChatViewProps) {
+           </header>
+         )}
+ 
+-        <div className="relative flex min-h-0 min-w-0 flex-1">
++        <SplitThreadPanes main={splitMain} draftId={draftId}>
+           <ThreadFindCanvas
+             findOptions={{
+               skills: timelineSkills,
+@@ -4499,7 +4524,7 @@ export default function ChatView(props: ChatViewProps) {
+                   className="group/composer-stack pointer-events-auto relative z-10 mx-auto w-full max-w-(--chat-content-max-width)"
+                 >
+                   {isDraftHeroState ? (
+-                    <div className="absolute inset-x-0 bottom-full">
++                    <div className="absolute inset-x-0 bottom-full [@container_split-pane_(max-height:26rem)]:hidden">
+                       <div
+                         // The dictation level pill floats in the same spot, so the headline steps up for it.
+                         className="pb-4 group-has-data-[composer-shoulder-tab]/composer-stack:pb-0 group-has-data-[chat-composer-dictation-pill]/composer-stack:pb-14"
+@@ -4940,7 +4965,7 @@ export default function ChatView(props: ChatViewProps) {
+               </>
+             )}
+           </ThreadFindCanvas>
+-        </div>
++        </SplitThreadPanes>
+ 
+         {embedded ? null : (
+           <ChatTerminalDrawers
+diff --git a/apps/web/src/components/CommandPalette.drag.ts b/apps/web/src/components/CommandPalette.drag.ts
+index 6dbf54321934d1b7bd2224c1dd2c1010b11c42c5..eaa8326ade2afac2981c5e8b6bfebe05719a17c5 100644
+--- a/apps/web/src/components/CommandPalette.drag.ts
++++ b/apps/web/src/components/CommandPalette.drag.ts
+@@ -1,6 +1,7 @@
+ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+ import { flushSync } from "react-dom";
+ import { dispatchCommandPalette } from "../commandPaletteStore";
++import { splitCandidate } from "../threadSplitStore";
+ import { SidebarPointerSensor } from "./Sidebar.pointer";
+ import {
+   dropThreadContext,
+@@ -14,6 +15,8 @@ export function startPaletteThreadDrag(
+   title: string,
+ ) {
+   if (!event.isPrimary || event.button !== 0 || event.pointerType === "touch") return;
++  // Closing the palette releases older search results from the shell before the drop.
++  const dragged = [{ ...thread, title, splitEligible: splitCandidate(thread) }];
+   // The document-owned sensor must survive closing and unmounting the palette on activation.
+   return new SidebarPointerSensor({
+     event,
+@@ -22,12 +25,12 @@ export function startPaletteThreadDrag(
+       distance: 6,
+       onAttach: () => {},
+       onFinish: endThreadContextDrag,
+-      onDrop: (point) => dropThreadContext(point, [{ ...thread, title }]),
++      onDrop: (point) => dropThreadContext(point, dragged),
+     },
+     onStart: () => {
+       flushSync(() => dispatchCommandPalette({ _tag: "SetOpen", open: false }));
+     },
+-    onMove: (point) => moveThreadContextDrag(point, { title, count: 1 }),
++    onMove: (point) => moveThreadContextDrag(point, { title, count: 1 }, dragged),
+     onPending: () => {},
+     onAbort: () => {},
+     onCancel: () => {},
+diff --git a/apps/web/src/components/Sidebar.tsx b/apps/web/src/components/Sidebar.tsx
+index b34e1be0a5b5f34e26d280eb4b9974872e1f110d..2c8b57fdb8d55fa3b0c34ec4dfaa84881b857741 100644
+--- a/apps/web/src/components/Sidebar.tsx
++++ b/apps/web/src/components/Sidebar.tsx
+@@ -210,6 +210,12 @@ import {
+   threadActionRequiresOperate,
+ } from "./threadActionMenu.logic";
+ import { closeThreadPopout, isThreadPoppedOut, threadPopoutsSupported } from "../threadPopoutStore";
++import {
++  canOpenSplit,
++  readShownSplitThread,
++  showInActivePane,
++  splitWith,
++} from "../threadSplitStore";
+ import { popOutThread } from "../threadPopoutActions";
+ import {
+   applySidebarThreadDrop,
+@@ -282,6 +288,7 @@ import { isSidebarUtilityPage } from "./sidebar/mainAppLocation";
+ import { onNavigationBlocked } from "../lib/navigationBlockers";
+ import { restoreFocusOnThreadReenter } from "../lib/terminalFocus";
+ import { SidebarThreadHeader } from "./sidebar/SidebarThreadHeader";
++import { SidebarSplitGroup } from "./sidebar/SidebarSplitGroup";
+ import { SidebarProjectScopeMenu } from "./sidebar/SidebarProjectScopeMenu";
+ import {
+   composerDraftHasUserContent,
+@@ -1755,6 +1762,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+   };
+ 
+   const navigateToDraft = (draftId: DraftId, state?: HistoryState) => {
++    const draft = useComposerDraftStore.getState().getDraftSession(draftId);
++    const shown = readShownSplitThread();
++    if (draft && shown)
++      showInActivePane(shown, scopeThreadRef(draft.environmentId, draft.threadId));
+     clearSelection();
+     if (isMobile) {
+       setOpenMobile(false);
+@@ -1922,6 +1933,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+       rangeSelectTo(threadKey, orderedThreadKeysRef.current, openThreadKey);
+       return;
+     }
++    const openRef = readShownSplitThread();
++    if (event.altKey && openRef && canOpenSplit(openRef, threadRef)) {
++      event.preventDefault();
++      splitWith(openRef, threadRef);
++      return;
++    }
++    if (openRef) showInActivePane(openRef, threadRef);
+     // macOS keeps counting quick clicks across rows, so only the open row's trailing click is a double-click.
+     if (routeThreadKey === threadKey) {
+       if (isTrailingDoubleClick(event.detail)) return;
+@@ -2287,7 +2305,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+       groupDragThreads(dragKey)[0]?.group?.name ||
+       (threadRef && readThreadShell(threadRef)?.title.trim()) ||
+       gt`Thread`;
+-    moveThreadContextDragGhost(point, { title, count: threads.length });
++    moveThreadContextDragGhost(point, { title, count: threads.length }, threads);
+     return true;
+   };
+   const dropThreadContextDrag = (point: { x: number; y: number }) => {
+@@ -3537,6 +3555,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+                 // With Labs off, an open window still offers its way back.
+                 canPopout: threadPopoutsSupported && (threadPopoutWindowsEnabled || wasPoppedOut),
+                 isPoppedOut: wasPoppedOut,
++                canSplit:
++                  routeTarget?.kind === "server" && canOpenSplit(routeTarget.threadRef, threadRef),
+                 ...(threadKey === routeThreadKey
+                   ? { shortcutLabel: (command) => shortcutLabelForCommand(keybindings, command) }
+                   : {}),
+@@ -3586,6 +3606,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+           case "ungroup":
+             void setThreadGroups(ungrouped([thread]));
+             return;
++          case "split":
++            if (routeTarget?.kind === "server") splitWith(routeTarget.threadRef, threadRef);
++            return;
+           case "popout":
+             if (wasPoppedOut) closeThreadPopout(threadRef);
+             else popOutThread(threadRef, messages);
+@@ -3964,6 +3987,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+           </SidebarGroup>
+         }
+       >
++        {showThreadList ? <SidebarSplitGroup /> : null}
+         <SidebarGroup className="flex-1" role="presentation">
+           {showRecentSearches ? (
+             <>
+diff --git a/apps/web/src/components/chat/ChatComposer.tsx b/apps/web/src/components/chat/ChatComposer.tsx
+index ab8aa8f27ba0232d98e5d603952212f606559b1b..2f211f6167930965fffaa2afca2a3e61957d4a22 100644
+--- a/apps/web/src/components/chat/ChatComposer.tsx
++++ b/apps/web/src/components/chat/ChatComposer.tsx
+@@ -3483,6 +3483,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+     deleteStashEntryStable,
+     toggleStashMenuStable,
+   } = useComposerStash({
++    composerFormRef,
+     environmentId,
+     linkedEnvironments,
+     composerDraftTarget,
+@@ -5295,7 +5296,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+             data-chat-composer-mobile-collapsed={isComposerCollapsedMobile ? "true" : "false"}
+             className={cn(
+               "rounded-2xl transition-[background-color] duration-200",
+-              "in-data-[thread-context-over]:bg-accent/45 in-data-[thread-context-over]:ring-1 in-data-[thread-context-over]:ring-inset in-data-[thread-context-over]:ring-primary/70",
++              "in-data-[thread-context-over=true]:bg-accent/45 in-data-[thread-context-over=true]:ring-1 in-data-[thread-context-over=true]:ring-inset in-data-[thread-context-over=true]:ring-primary/70",
+               isDragOverComposer ? "bg-accent/45 ring-1 ring-inset ring-primary/70" : null,
+               projectSelectionRequired ? "opacity-75" : null,
+               composerProviderState.composerSurfaceClassName,
+diff --git a/apps/web/src/components/chat/ChatHeader.tsx b/apps/web/src/components/chat/ChatHeader.tsx
+index e11599c182ce0e43c78aeed9e45ffef819cca717..21afb7a434b6994abf54ab84ec2e7da517a25d39 100644
+--- a/apps/web/src/components/chat/ChatHeader.tsx
++++ b/apps/web/src/components/chat/ChatHeader.tsx
+@@ -51,6 +51,7 @@ import { observeResize } from "~/lib/observeResize";
+ import { cn } from "~/lib/utils";
+ import { textDirection } from "~/textDirection";
+ import { useClientSettings } from "../../hooks/useSettings";
++import { SplitThreadButton } from "./SplitThreadButton";
+ import { GuestShareIndicator } from "./GuestShareControls";
+ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+ 
+@@ -60,6 +61,7 @@ interface ChatHeaderProps {
+   activeThreadTitle: string;
+   activeThreadLinkOrigin?: string | null | undefined;
+   isServerThread: boolean;
++  splitEnabled?: boolean;
+   activeProject: EnvironmentProject | null;
+   /** Where the thread came from: its parent, the thread it was forked from or that launched it. */
+   originTitle: string | null;
+@@ -92,6 +94,7 @@ export const ChatHeader = memo(function ChatHeader({
+   activeThreadTitle,
+   activeThreadLinkOrigin,
+   isServerThread,
++  splitEnabled,
+   activeProject,
+   originTitle,
+   originDescription,
+@@ -485,6 +488,7 @@ export const ChatHeader = memo(function ChatHeader({
+           ) : null}
+         </WorkspaceBreadcrumbItem>
+       </WorkspaceBreadcrumb>
++      {splitEnabled ? <SplitThreadButton main={activeThreadRef} /> : null}
+       {isServerThread ? <GuestShareIndicator threadRef={activeThreadRef} /> : null}
+     </div>
+   );
+diff --git a/apps/web/src/components/chat/threadContextDrag.ts b/apps/web/src/components/chat/threadContextDrag.ts
+index c15cc3e599c1621dcb2858902dc658c8f7d1165b..9e82c74cea9c2770bfcd11188350b57a93e1ed64 100644
+--- a/apps/web/src/components/chat/threadContextDrag.ts
++++ b/apps/web/src/components/chat/threadContextDrag.ts
+@@ -1,9 +1,12 @@
++import { parseScopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+ import { type RefObject, useEffect, useEffectEvent, useSyncExternalStore } from "react";
+ 
++import { resolveSplitDrop, showSplitDrop } from "../../threadSplitStore";
+ import type { ThreadContextDropRef } from "./threadContextDrop.logic";
+ 
+ export const THREAD_CONTEXT_DROP_EVENT = "t3-thread-context-drop";
++export const THREAD_SPLIT_DROP_EVENT = "t3-thread-split-drop";
+ 
+ export function useThreadContextDrop(
+   targetRef: RefObject<EventTarget | null>,
+@@ -64,30 +67,52 @@ export function useThreadContextDragGhost(): ThreadContextDragGhost | null {
+ 
+ let overTarget: HTMLElement | null = null;
+ 
+-function findDropTarget(point: { x: number; y: number }): HTMLElement | null {
+-  return (
+-    document
+-      .elementFromPoint(point.x, point.y)
+-      ?.closest<HTMLElement>(`[${DROP_TARGET_ATTRIBUTE}]`) ?? null
++function findDropTarget(point: { x: number; y: number }, threads: readonly ThreadContextDropRef[]) {
++  // The composer inside a pane still accepts context, including multi-selection.
++  const [top, below] = document.elementsFromPoint(point.x, point.y);
++  const element = top?.closest("[data-split-divider]") ? below : top;
++  const target = element?.closest<HTMLElement>(
++    threads[0]?.movesPane ? "[data-split-pane]" : `[${DROP_TARGET_ATTRIBUTE}], [data-split-pane]`,
+   );
++  if (!target) return null;
++  const paneKey = target.dataset.splitPane;
++  if (!paneKey) return { target, split: null };
++  const grid = target.closest<HTMLElement>("[data-thread-split-main]");
++  const main = parseScopedThreadKey(grid?.dataset.threadSplitMain ?? "");
++  const pane = parseScopedThreadKey(paneKey);
++  const [other] = threads;
++  if (!grid || !main || !pane || !other || threads.length !== 1) return null;
++  const box = target.getBoundingClientRect();
++  const split = resolveSplitDrop(
++    main,
++    scopeThreadRef(other.environmentId, other.threadId),
++    pane,
++    { x: (point.x - box.left) / box.width, y: (point.y - box.top) / box.height },
++    other.splitEligible,
++  );
++  return split && { target: grid, split };
+ }
+ 
+ export function moveThreadContextDrag(
+   point: { x: number; y: number },
+   label: { title: string; count: number },
++  threads: readonly ThreadContextDropRef[] = [],
+ ) {
+-  const target = findDropTarget(point);
++  const drop = findDropTarget(point, threads);
++  const target = drop && !drop.split ? drop.target : null;
+   if (target !== overTarget) {
+     overTarget?.removeAttribute(DROP_OVER_ATTRIBUTE);
+     target?.setAttribute(DROP_OVER_ATTRIBUTE, "true");
+     overTarget = target;
+   }
++  showSplitDrop(drop?.split ?? null);
+   setGhost({ x: point.x, y: point.y, ...label });
+ }
+ 
+ export function endThreadContextDrag() {
+   overTarget?.removeAttribute(DROP_OVER_ATTRIBUTE);
+   overTarget = null;
++  showSplitDrop(null);
+   setGhost(null);
+ }
+ 
+@@ -95,9 +120,13 @@ export function dropThreadContext(
+   point: { x: number; y: number },
+   threads: ReadonlyArray<ThreadContextDropRef>,
+ ): boolean {
+-  const target = findDropTarget(point);
+-  if (!target || threads.length === 0) return false;
+-  target.dispatchEvent(new CustomEvent(THREAD_CONTEXT_DROP_EVENT, { detail: threads }));
++  const drop = findDropTarget(point, threads);
++  if (!drop || threads.length === 0) return false;
++  if (drop.split) {
++    drop.target.dispatchEvent(new CustomEvent(THREAD_SPLIT_DROP_EVENT, { detail: drop.split }));
++  } else {
++    drop.target.dispatchEvent(new CustomEvent(THREAD_CONTEXT_DROP_EVENT, { detail: threads }));
++  }
+   return true;
+ }
+ 
+diff --git a/apps/web/src/components/chat/threadContextDrop.logic.ts b/apps/web/src/components/chat/threadContextDrop.logic.ts
+index 60314cf6628a6d6b776d5ae0bc86072e5c6704eb..0b092129e78d510d9727579f5d04c6c3af3e11fa 100644
+--- a/apps/web/src/components/chat/threadContextDrop.logic.ts
++++ b/apps/web/src/components/chat/threadContextDrop.logic.ts
+@@ -1,7 +1,12 @@
+ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+ import { threadContextRecord } from "@t3tools/shared/composerContextReferences";
+ 
+-export type ThreadContextDropRef = ScopedThreadRef & { readonly title?: string };
++export type ThreadContextDropRef = ScopedThreadRef & {
++  readonly title?: string;
++  readonly splitEligible?: boolean;
++  /** A pane dragged by its header only moves; it is never attached to a message. */
++  readonly movesPane?: boolean;
++};
+ 
+ export function droppedThreadContextRecord(
+   ref: ThreadContextDropRef,
+diff --git a/apps/web/src/components/chat/useChatShortcuts.ts b/apps/web/src/components/chat/useChatShortcuts.ts
+index d2432f8e98560180cb19672f6c4a502b8ba14703..9f65edbc63a63fb57c7840d64b549d4a15270182 100644
+--- a/apps/web/src/components/chat/useChatShortcuts.ts
++++ b/apps/web/src/components/chat/useChatShortcuts.ts
+@@ -20,6 +20,7 @@ import { getTerminalFocusOwner, type TerminalFocusOwner } from "../../lib/termin
+ import type { ComposerHandleRef } from "../../composerHandleContext";
+ import { isRightPanelShortcutBlockedByContextMenu } from "../../shortcuts/rightPanelShortcuts";
+ import type { BranchToolbarHandle } from "../BranchToolbar";
++import type { SplitSurface } from "../../threadSplitStore";
+ import { setThreadFindSelection } from "./threadFindStore";
+ import { isInsideComposerFloatingLayer } from "./composerEventScope";
+ import {
+@@ -56,6 +57,12 @@ const SIDE_CHAT_OWN_COMMANDS: ReadonlySet<KeybindingCommand> = new Set([
+   "thread.previousTurn",
+   "thread.nextTurn",
+ ]);
++const SPLIT_SURFACE_COMMANDS: Partial<Record<KeybindingCommand, SplitSurface>> = {
++  "terminal.toggle": "terminal",
++  "rightPanel.toggle": "panel",
++  "threadPanel.toggle": "details",
++  "diff.toggle": "diff",
++};
+ // The narrow right panel renders as a sheet-popup, so it must not block closing itself.
+ const OPEN_LAYER = `:is(${TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR}):not([data-slot="sheet-popup"])`;
+ const OPEN_LAYER_EXCEPT_THREAD_DETAILS = `${OPEN_LAYER}:not([data-slot="popover-popup"][data-workspace-area="details"])`;
+@@ -85,11 +92,6 @@ function trackPopupOwner(target: EventTarget | null) {
+ 
+ const onPopupOwnerEvent = (event: Event) => trackPopupOwner(event.target);
+ 
+-/** Whether a key event belongs to a side chat: pressed in its pane or in a popup it opened. */
+-export function isSideChatShortcutTarget(target: EventTarget | null): boolean {
+-  return sideChatOwnerFor(target) !== null;
+-}
+-
+ /**
+  * Whether a side chat's key was pressed in its pane or a composer popup. Its other popups,
+  * such as a message menu, keep their keys: neither chat acts on them.
+@@ -101,7 +103,8 @@ export function isSideChatCommandTarget(target: EventTarget | null): boolean {
+   );
+ }
+ 
+-function sideChatOwnerFor(target: EventTarget | null): Element | null {
++/** The pane that owns this element or the popup it opened. */
++export function sideChatOwnerFor(target: EventTarget | null): Element | null {
+   if (!isElementOfAnyWindow(target)) return null;
+   const pane = target.closest("[data-side-chat-pane]");
+   if (pane) return pane;
+@@ -127,12 +130,13 @@ function selectedThreadFindQuery(doc: Document, threadKey: string): string {
+ interface ChatShortcutsInput {
+   readonly enabled: boolean;
+   /**
+-   * A side chat inside another chat handles its pane's find and queue, composer chords, and
+-   * the popups it portals out via a capture listener on `window`, while keeping Escape find
+-   * dismissal on its pane and leaving non-composer window shortcuts to the outer chat.
++   * An embedded chat handles its pane's commands and composer popups. Split peers also
++   * handle stop, while the outer chat keeps window shortcuts.
+    */
+   readonly embedded?: boolean;
+   readonly composerElement?: HTMLElement | null;
++  /** For a split pane: makes it the active one and opens the surface there. */
++  readonly openSurface?: ((surface: SplitSurface) => void) | undefined;
+   readonly keybindings: ResolvedKeybindingsConfig;
+   readonly scriptKeybindings: ResolvedKeybindingsConfig;
+   readonly getShortcutContext: (target: EventTarget | null) => ShortcutMatchContext & {
+@@ -228,9 +232,6 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
+     return true;
+   };
+   const handleShortcut = useEffectEvent((event: KeyboardEvent) => {
+-    if (isElementOfAnyWindow(event.target) && event.target.closest("[data-keybinding-capture]")) {
+-      return;
+-    }
+     const doc = eventDocument(event);
+     const { keybindings } = input;
+     if (preventRepeatedTerminalCloseShortcut(event, keybindings)) {
+@@ -243,7 +244,9 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
+       return;
+     }
+     if (!input.enabled || isCommandPaletteOpen(view)) return;
+-    const inSideChatPane = sideChatOwnerFor(event.target) !== null;
++    const sideChatOwner = sideChatOwnerFor(event.target);
++    const inSideChatPane = sideChatOwner !== null;
++    if (sideChatOwner?.closest("[data-thread-split-main]")) return;
+     if (!inSideChatPane && handleFindShortcut(event)) return;
+     const terminalFocusOwner = getTerminalFocusOwner(doc);
+     if (event.defaultPrevented && terminalFocusOwner === null) return;
+@@ -324,7 +327,7 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
+     event.preventDefault();
+     event.stopPropagation();
+   });
+-  const handleEscape = useEffectEvent((event: KeyboardEvent) => {
++  const handleEscape = useEffectEvent((event: KeyboardEvent, pane: HTMLElement | null) => {
+     if (
+       event.key !== "Escape" ||
+       (!embedded && !input.enabled) ||
+@@ -332,7 +335,8 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
+       event.isComposing ||
+       event.keyCode === 229 ||
+       isCommandPaletteOpen(view) ||
+-      (sideChatOwnerFor(event.target) !== null) !== embedded
++      sideChatOwnerFor(event.target) !== pane ||
++      (pane && !event.composedPath().includes(pane))
+     )
+       return;
+     if (input.threadFindActive) {
+@@ -348,47 +352,53 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
+     const run = input.commands["thread.stop"];
+     const terminalFocusOwner = getTerminalFocusOwner(owner);
+     if (!run || run({ event, terminalFocusOwner }) === false) return;
+-    popupOwners.delete(owner);
++    if (!pane) popupOwners.delete(owner);
+     event.preventDefault();
+     event.stopPropagation();
+   });
+-  const handleSideChatShortcut = useEffectEvent((event: KeyboardEvent, pane: HTMLElement) => {
++  const handleSideChatShortcut = useEffectEvent((event: KeyboardEvent, splitPeer: boolean) => {
+     if (event.defaultPrevented || isCommandPaletteOpen(view)) return;
+-    if (sideChatOwnerFor(event.target) !== pane || !isSideChatCommandTarget(event.target)) return;
++    if (!isSideChatCommandTarget(event.target)) return;
++    if (input.threadFindActive && event.key === "Escape") return;
+     if (handleFindShortcut(event)) return;
++    const ownsCommand = (candidate: KeybindingCommand) =>
++      SIDE_CHAT_OWN_COMMANDS.has(candidate) ||
++      (splitPeer &&
++        (candidate === "thread.stop" || SPLIT_SURFACE_COMMANDS[candidate] !== undefined));
+     const command = resolveChatShortcutCommand(event, input.keybindings, input.scriptKeybindings, {
+       matchCommand: (candidate) =>
+-        SIDE_CHAT_OWN_COMMANDS.has(candidate) || COMPOSER_SHORTCUT_COMMANDS.has(candidate),
++        ownsCommand(candidate) || COMPOSER_SHORTCUT_COMMANDS.has(candidate),
+       readContext: () => input.getShortcutContext(event.target),
+     });
+-    if (
+-      command === "chat.find" &&
+-      pane.ownerDocument.querySelector(OPEN_LAYER_EXCEPT_THREAD_DETAILS)
+-    )
++    if (command === "chat.find" && view.document.querySelector(OPEN_LAYER_EXCEPT_THREAD_DETAILS))
+       return;
+     let run: ChatShortcutHandler | undefined;
+-    if (command && SIDE_CHAT_OWN_COMMANDS.has(command)) run = input.commands[command];
+-    else if (
++    if (command && ownsCommand(command)) {
++      if (command === "thread.stop" && deferEscapeStop(event, view.document)) return;
++      const surface = splitPeer ? SPLIT_SURFACE_COMMANDS[command] : undefined;
++      run = surface ? () => input.openSurface?.(surface) : input.commands[command];
++    } else if (
+       command &&
+       (isInsideComposerFloatingLayer(event.target) ||
+         (event.target instanceof Node && composerElement?.contains(event.target)))
+     ) {
+-      if (isComposerBehindModal(pane.ownerDocument, { embedded: true })) return;
++      if (isComposerBehindModal(view.document, { embedded: !splitPeer })) return;
+       run = composerShortcutCommands(input.composerRef, input.branchToolbarRef)[command];
+     }
+     if (!run || run({ event, terminalFocusOwner: null }) === false) return;
+     event.preventDefault();
+     event.stopPropagation();
+   });
+-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- attaches window capture shortcut/popup-owner listeners and pane/window bubble find-dismissal listeners
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- attaches window capture shortcut/popup-owner listeners and pane/window bubble Escape listeners
+   useEffect(() => {
+     const pane = embedded
+       ? (composerElement?.closest<HTMLElement>("[data-side-chat-pane]") ?? null)
+       : null;
+-    const target: Pick<HTMLElement, "addEventListener" | "removeEventListener"> | null = embedded
+-      ? pane
+-      : view;
+-    if (!target) return;
++    if (embedded && !pane) return;
++    const splitPeer = pane?.closest("[data-thread-split-main]") != null;
++    // Split peers wait for React and document Escape handlers. A side panel must beat its sheet.
++    const target: Pick<HTMLElement, "addEventListener" | "removeEventListener"> =
++      pane && !splitPeer ? pane : view;
+     const paneWindow = view;
+     const hasPaneInWindow = () =>
+       [...embeddedPanes].some((other) => other.ownerDocument.defaultView === paneWindow);
+@@ -400,9 +410,14 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
+       embeddedPanes.add(pane);
+       trackPopupOwner(paneWindow.document.activeElement);
+     }
+-    const onKeyDownCapture = (event: KeyboardEvent) =>
+-      pane ? handleSideChatShortcut(event, pane) : handleShortcut(event);
+-    const onKeyDown = (event: KeyboardEvent) => handleEscape(event);
++    const onKeyDownCapture = (event: KeyboardEvent) => {
++      if (pane && sideChatOwnerFor(event.target) !== pane) return;
++      if (isElementOfAnyWindow(event.target) && event.target.closest("[data-keybinding-capture]"))
++        return;
++      if (pane) handleSideChatShortcut(event, splitPeer);
++      else handleShortcut(event);
++    };
++    const onKeyDown = (event: KeyboardEvent) => handleEscape(event, pane);
+     paneWindow.addEventListener("keydown", onKeyDownCapture, true);
+     target.addEventListener("keydown", onKeyDown);
+     return () => {
+diff --git a/apps/web/src/components/chat/useComposerStash.browser.test.tsx b/apps/web/src/components/chat/useComposerStash.browser.test.tsx
+index 1d4af40762c509c936fb49a40af14615493c0c16..c796313ce1f6379ac7fccd9e9ab4fded3c4b00f8 100644
+--- a/apps/web/src/components/chat/useComposerStash.browser.test.tsx
++++ b/apps/web/src/components/chat/useComposerStash.browser.test.tsx
+@@ -63,6 +63,7 @@ function queuedEditInput(
+     composerThreadContexts: [],
+     attachmentTargetKey: target,
+     isComposerDraftTargetOpen: () => true,
++    composerFormRef: { current: null },
+     composerEditorRef: { current: null },
+     isRevertingCheckpoint: () => false,
+     pendingThreadImportsRef: { current: new Map() },
+diff --git a/apps/web/src/components/chat/useComposerStash.ts b/apps/web/src/components/chat/useComposerStash.ts
+index 96448efdb98ad063622045f135986e5170d4acf6..1bf357c1526447a88daa1b2968b4821313fffb97 100644
+--- a/apps/web/src/components/chat/useComposerStash.ts
++++ b/apps/web/src/components/chat/useComposerStash.ts
+@@ -85,7 +85,7 @@ import { BackgroundThreadContext, HiddenThreadContext } from "./backgroundThread
+ import { isInsideRestingComposerControlScope } from "./composerEventScope";
+ import { isComposerBehindModal } from "./composerFocusRedirect";
+ import { isEditableFocused } from "../../lib/editableFocus";
+-import { isSideChatCommandTarget, isSideChatShortcutTarget } from "./useChatShortcuts";
++import { isSideChatCommandTarget, sideChatOwnerFor } from "./useChatShortcuts";
+ import { useStableCallback } from "../../hooks/useStableCallback";
+ 
+ export interface QueuedMessageStashMove {
+@@ -117,6 +117,7 @@ export function useComposerStash(input: {
+   readonly attachmentTargetKey: string;
+   readonly hasPendingKeys?: boolean;
+   readonly isComposerDraftTargetOpen: (targetKey: string) => boolean;
++  readonly composerFormRef: RefObject<HTMLFormElement | null>;
+   readonly composerEditorRef: RefObject<ComposerPromptEditorHandle | null>;
+   readonly isRevertingCheckpoint: () => boolean;
+   readonly pendingThreadImportsRef: RefObject<Map<string, number>>;
+@@ -159,6 +160,7 @@ export function useComposerStash(input: {
+     composerThreadContexts,
+     attachmentTargetKey,
+     isComposerDraftTargetOpen,
++    composerFormRef,
+     composerEditorRef,
+     isRevertingCheckpoint,
+     pendingThreadImportsRef,
+@@ -983,10 +985,13 @@ export function useComposerStash(input: {
+         view,
+         context: readShortcutContext,
+         // A side chat's composer claims the keys pressed in its pane or its popups; the main one takes the rest.
+-        when: (event) => isSideChatShortcutTarget(event.target) === embedded,
++        when: (event) => {
++          const pane = sideChatOwnerFor(event.target);
++          return embedded ? pane?.contains(composerFormRef.current) === true : pane === null;
++        },
+       },
+     );
+-  }, [embedded, hiddenThread, handleStashShortcut, readShortcutContext, view]);
++  }, [embedded, hiddenThread, composerFormRef, handleStashShortcut, readShortcutContext, view]);
+ 
+   return {
+     stashQueue,
+diff --git a/apps/web/src/components/sidebar/SidebarThreadRow.tsx b/apps/web/src/components/sidebar/SidebarThreadRow.tsx
+index dbbc76aa9ce5ce124ab7e6d895844a064c9595d1..5d9f502a90f3db4b03696c51eecac947707767fd 100644
+--- a/apps/web/src/components/sidebar/SidebarThreadRow.tsx
++++ b/apps/web/src/components/sidebar/SidebarThreadRow.tsx
+@@ -1,3 +1,4 @@
++import { SplitPlaceIcon } from "./SplitPlaceIcon";
+ import { formatModelSlugName } from "@t3tools/shared/model";
+ import { useSharedThreadPullRequestBadge } from "~/state/pullRequests";
+ import { useAtomMount, useAtomValue } from "@effect/atom-react";
+@@ -1210,6 +1211,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+     />
+   );
+ 
++  const splitPlaceIcon = props.preview ? null : <SplitPlaceIcon threadRef={threadRef} />;
+   const threadPrefetch = useThreadIntentPrefetch(threadRef);
+   // A preview's sample thread does not exist on the server, so hovering it fetches nothing.
+   const intentPrefetch = props.preview ? NO_INTENT_PREFETCH : threadPrefetch;
+@@ -2044,6 +2046,12 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+         >
+           {/* `contents` keeps one-line rows a single flex row. */}
+           <div className={multiline ? "flex h-6 min-w-0 items-center gap-2.5" : "contents"}>
++            {/* A folder's rows are indented, so the icon goes under the folder's own. */}
++            {inFolder && !outline ? (
++              <span className="absolute start-[11px] flex">{splitPlaceIcon}</span>
++            ) : (
++              splitPlaceIcon
++            )}
+             {inFolder || !shows("projectIcon") ? null : (
+               <span
+                 className={cn(
+@@ -2295,6 +2303,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+                 LINE_BADGE_ROOM_CLASS_NAME,
+               )}
+             >
++              {splitPlaceIcon}
+               {draftIndicator}
+               {renderLine("top", topTokens.slice(0, leadingTopTokens))}
+               {/* Left of the status slot, the pin would slide when hover swaps the
+diff --git a/apps/web/src/components/threadActionMenu.logic.ts b/apps/web/src/components/threadActionMenu.logic.ts
+index f409b3ca39a34bd2dc4e104588b006d10d1334f0..a7d21a9b85c4fc7cd84291ddd49416b37a162068 100644
+--- a/apps/web/src/components/threadActionMenu.logic.ts
++++ b/apps/web/src/components/threadActionMenu.logic.ts
+@@ -9,6 +9,7 @@ import type { MessageResolver } from "../i18n/messages";
+ export type ThreadActionMenuId =
+   | "find"
+   | "popout"
++  | "split"
+   | "new-thread-on-branch"
+   | "turn-into-project"
+   | "project-settings"
+@@ -159,6 +160,7 @@ export type SidebarThreadMenuState = Omit<
+   readonly supports: Omit<ThreadActionMenuState["supports"], "autoSettleOptOut">;
+   /** Delete asks first only while the confirm setting is on, so only then does it read Delete…. */
+   readonly confirmsDelete: boolean;
++  readonly canSplit?: boolean;
+ };
+ 
+ /**
+@@ -171,6 +173,7 @@ export function threadActionRequiresOperate(action: ThreadActionMenuId): boolean
+     "organize",
+     "hand-off",
+     "popout",
++    "split",
+     "new-thread-on-branch",
+     "project-settings",
+     "mark-unread",
+@@ -501,6 +504,9 @@ export function buildSidebarThreadMenuItems(
+     ],
+     [
+       ...(state.branch ? [newThreadOnBranchItem(state.branch, resolve)] : []),
++      ...(state.canSplit
++        ? [{ id: "split" as const, label: resolve(msg("Open in split view")) }]
++        : []),
+       ...(state.canPopout
+         ? [
+             {
+diff --git a/apps/web/src/hooks/useHandleNewThread.test.ts b/apps/web/src/hooks/useHandleNewThread.test.ts
+index f24c5aae72cb3f0f14ec734aec9f6f46070fd2eb..9722d5ec27211186ed10f85b220fd0fce8391987 100644
+--- a/apps/web/src/hooks/useHandleNewThread.test.ts
++++ b/apps/web/src/hooks/useHandleNewThread.test.ts
+@@ -261,6 +261,7 @@ vi.mock("../state/entities", () => {
+     useThread: () => null,
+   };
+ });
++vi.mock("../threadSplitStore", () => ({ placeNewThread: () => {} }));
+ vi.mock("../state/projects", () => ({ defaultProjectFallbackReadyAtom: () => true }));
+ vi.mock("../state/olderSettledShelf", () => ({ readUnloadedThreadCount: () => 0 }));
+ vi.mock("../state/presentation", () => ({
+diff --git a/apps/web/src/hooks/useHandleNewThread.ts b/apps/web/src/hooks/useHandleNewThread.ts
+index 17e1a8b8fb8e402769ac32f9477c580ba0891916..891da38b6527f756bdf2bff8c0e5db167d93f361 100644
+--- a/apps/web/src/hooks/useHandleNewThread.ts
++++ b/apps/web/src/hooks/useHandleNewThread.ts
+@@ -20,6 +20,7 @@ import {
+ import { hasPendingKeys } from "../components/chat/pendingKeys";
+ import { countPreparingComposerImages } from "../components/chat/preparingComposerImages";
+ import { newDraftId, newThreadId } from "../lib/utils";
++import { placeNewThread } from "../threadSplitStore";
+ import { orderItemsByPreferredIds } from "../components/Sidebar.logic";
+ import {
+   deriveLogicalProjectKeyFromSettings,
+@@ -377,6 +378,7 @@ export function createNewThreadHandler(router: AnyRouter) {
+         ) {
+           return opened;
+         }
++        placeNewThread(scopeThreadRef(projectRef.environmentId, emptyStoredDraftThread.threadId));
+         await router.navigate({
+           to: "/draft/$draftId",
+           params: { draftId: emptyStoredDraftThread.draftId },
+@@ -446,6 +448,7 @@ export function createNewThreadHandler(router: AnyRouter) {
+       }
+       seedPrompt(draftId);
+       defaultEnvMode?.applyProjectFile(draftId);
++      placeNewThread(scopeThreadRef(projectRef.environmentId, threadId));
+       await router.navigate({
+         to: "/draft/$draftId",
+         params: { draftId },
+diff --git a/apps/web/src/lib/sideChatPane.ts b/apps/web/src/lib/sideChatPane.ts
+index e9e299dec06f201e7f0d772abbd39ffeccf79f89..7e3d8ce219047046ff22db253a2572f2c983d098 100644
+--- a/apps/web/src/lib/sideChatPane.ts
++++ b/apps/web/src/lib/sideChatPane.ts
+@@ -16,6 +16,7 @@ import { linkedThreadRouteParams } from "../linkedThreadSurface";
+ import { isElementOfAnyWindow } from "./ownerWindow";
+ import { openPanelInPlace, rightPanelHostRef, useRightPanelStore } from "../rightPanelStore";
+ import { isThreadPoppedOut } from "../threadPopoutStore";
++import type { SplitSurface } from "../threadSplitStore";
+ 
+ /** Whether an event started in the side chat pane (`data-side-chat-pane`), which the main chat ignores. */
+ export function isInSideChatPane(target: EventTarget | null): boolean {
+@@ -32,6 +33,8 @@ export interface SideChatParentPanel {
+   readonly hostRef: ScopedThreadRef;
+   readonly openToolDiff: (target: ToolCallDiffTarget) => void;
+   readonly runShellCommand: (command: string) => void;
++  /** A split pane opens its own thread's surfaces; a side chat leaves them to its parent. */
++  readonly openSurface?: (surface: SplitSurface) => void;
+ }
+ 
+ /**

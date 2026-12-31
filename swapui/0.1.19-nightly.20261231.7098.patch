@@ -1,0 +1,2983 @@
+diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
+index 86449c2a7ce12b25717a22a39e45b42e5e608e7f..a3d7fecd5db9024b5f0cdb878e138c3c99b06037 100644
+--- a/apps/web/src/components/ChatView.tsx
++++ b/apps/web/src/components/ChatView.tsx
+@@ -98,6 +98,7 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+ import type { PreviewAnnotationPayload } from "@t3tools/contracts/ipc";
+ import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+ import {
++  isListedThreadLineage,
+   missingWorkspacePath,
+   WORKSPACE_MISSING_ERROR_CODE,
+ } from "@t3tools/contracts/orchestrationV2";
+@@ -400,6 +401,8 @@ import { ProviderSubagentBar } from "./chat/ProviderSubagentBar";
+ import { getTriggerDisplayModelName } from "./chat/providerIconUtils";
+ import { resolveScrollToEndClearance } from "./composerFooterLayout";
+ import { ChatHeader } from "./chat/ChatHeader";
++import { SplitThreadPanes } from "./chat/SplitThreadPanes";
++import { useSplitPaneActionHandler } from "./chat/useSplitPaneActions";
+ import { useSideChat } from "./chat/useSideChat";
+ import { sideThreadComposer, sideThreadKindOf } from "@t3tools/client-runtime/side-thread";
+ import { useOpenSurfaceInMainView } from "../hooks/useOpenSurfaceInMainView";
+@@ -3422,6 +3425,7 @@ export default function ChatView(props: ChatViewProps) {
+     enabled: activeThreadId !== null && !backgroundThread,
+     embedded,
+     composerElement: composerOverlayElement,
++    openSurface: parentPanel?.openSurface,
+     keybindings,
+     scriptKeybindings,
+     getShortcutContext,
+@@ -3535,6 +3539,20 @@ export default function ChatView(props: ChatViewProps) {
+   ]);
+ 
+   usePasteToFocusComposer(embedded ? null : activeThreadId, composerRef);
++  useSplitPaneActionHandler(
++    embedded || backgroundThread || poppedOut || !isServerThread ? null : activeThreadRef,
++    (action) => {
++      if (action.kind === "tool-diff") onOpenToolDiffStable(action.target);
++      else if (action.kind === "shell-command") runShellCommandStable(action.command);
++      else if (action.surface === "terminal") {
++        if (!terminalUiState.terminalOpen) toggleTerminalVisibilityStable();
++      } else if (action.surface === "panel") {
++        if (!rightPanelOpen) toggleRightPanelStable();
++      } else if (action.surface === "diff") {
++        if (!diffOpen) rightPanelShortcuts["diff.toggle"]();
++      } else if (!threadPanelOpen) toggleThreadPanelStable();
++    },
++  );
+   // A delegated task is a remote thread's subagent.
+   const isSubagentThread =
+     activeThread?.lineage.relationshipToParent === "subagent" || delegatedFrom !== null;
+@@ -4217,6 +4235,12 @@ export default function ChatView(props: ChatViewProps) {
+   } = activeThread;
+   const detailsTaskList = embedded ? null : findLatestTaskList(serverProjection);
+ 
++  const splitMain =
++    !embedded &&
++    !poppedOut &&
++    (isServerThread ? isListedThreadLineage(activeThread.lineage) : draftId !== null)
++      ? routeThreadRef
++      : null;
+   const content = (
+     <div
+       ref={setWorkspaceLayoutElement}
+@@ -4267,6 +4291,7 @@ export default function ChatView(props: ChatViewProps) {
+             {!rightPanelControlsAtRoot && !rightPanelControlsInPanel ? panelLayoutControls : null}
+             {inlineRightPanelOwnsTitleBar ? threadPanelHeaderControl : null}
+             <ChatHeader
++              splitEnabled={splitMain !== null}
+               activeThreadEnvironmentId={activeThread.environmentId}
+               activeThreadId={activeThread.id}
+               isServerThread={isServerThread}
+@@ -4293,7 +4318,7 @@ export default function ChatView(props: ChatViewProps) {
+           </header>
+         )}
+ 
+-        <div className="relative flex min-h-0 min-w-0 flex-1">
++        <SplitThreadPanes main={splitMain} draftId={draftId}>
+           <ThreadFindCanvas
+             findOptions={{
+               skills: timelineSkills,
+@@ -4499,7 +4524,7 @@ export default function ChatView(props: ChatViewProps) {
+                   className="group/composer-stack pointer-events-auto relative z-10 mx-auto w-full max-w-(--chat-content-max-width)"
+                 >
+                   {isDraftHeroState ? (
+-                    <div className="absolute inset-x-0 bottom-full">
++                    <div className="absolute inset-x-0 bottom-full [@container_split-pane_(max-height:26rem)]:hidden">
+                       <div
+                         // The dictation level pill floats in the same spot, so the headline steps up for it.
+                         className="pb-4 group-has-data-[composer-shoulder-tab]/composer-stack:pb-0 group-has-data-[chat-composer-dictation-pill]/composer-stack:pb-14"
+@@ -4940,7 +4965,7 @@ export default function ChatView(props: ChatViewProps) {
+               </>
+             )}
+           </ThreadFindCanvas>
+-        </div>
++        </SplitThreadPanes>
+ 
+         {embedded ? null : (
+           <ChatTerminalDrawers
+diff --git a/apps/web/src/components/CommandPalette.drag.ts b/apps/web/src/components/CommandPalette.drag.ts
+index 6dbf54321934d1b7bd2224c1dd2c1010b11c42c5..eaa8326ade2afac2981c5e8b6bfebe05719a17c5 100644
+--- a/apps/web/src/components/CommandPalette.drag.ts
++++ b/apps/web/src/components/CommandPalette.drag.ts
+@@ -1,6 +1,7 @@
+ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+ import { flushSync } from "react-dom";
+ import { dispatchCommandPalette } from "../commandPaletteStore";
++import { splitCandidate } from "../threadSplitStore";
+ import { SidebarPointerSensor } from "./Sidebar.pointer";
+ import {
+   dropThreadContext,
+@@ -14,6 +15,8 @@ export function startPaletteThreadDrag(
+   title: string,
+ ) {
+   if (!event.isPrimary || event.button !== 0 || event.pointerType === "touch") return;
++  // Closing the palette releases older search results from the shell before the drop.
++  const dragged = [{ ...thread, title, splitEligible: splitCandidate(thread) }];
+   // The document-owned sensor must survive closing and unmounting the palette on activation.
+   return new SidebarPointerSensor({
+     event,
+@@ -22,12 +25,12 @@ export function startPaletteThreadDrag(
+       distance: 6,
+       onAttach: () => {},
+       onFinish: endThreadContextDrag,
+-      onDrop: (point) => dropThreadContext(point, [{ ...thread, title }]),
++      onDrop: (point) => dropThreadContext(point, dragged),
+     },
+     onStart: () => {
+       flushSync(() => dispatchCommandPalette({ _tag: "SetOpen", open: false }));
+     },
+-    onMove: (point) => moveThreadContextDrag(point, { title, count: 1 }),
++    onMove: (point) => moveThreadContextDrag(point, { title, count: 1 }, dragged),
+     onPending: () => {},
+     onAbort: () => {},
+     onCancel: () => {},
+diff --git a/apps/web/src/components/Sidebar.tsx b/apps/web/src/components/Sidebar.tsx
+index b34e1be0a5b5f34e26d280eb4b9974872e1f110d..2c8b57fdb8d55fa3b0c34ec4dfaa84881b857741 100644
+--- a/apps/web/src/components/Sidebar.tsx
++++ b/apps/web/src/components/Sidebar.tsx
+@@ -210,6 +210,12 @@ import {
+   threadActionRequiresOperate,
+ } from "./threadActionMenu.logic";
+ import { closeThreadPopout, isThreadPoppedOut, threadPopoutsSupported } from "../threadPopoutStore";
++import {
++  canOpenSplit,
++  readShownSplitThread,
++  showInActivePane,
++  splitWith,
++} from "../threadSplitStore";
+ import { popOutThread } from "../threadPopoutActions";
+ import {
+   applySidebarThreadDrop,
+@@ -282,6 +288,7 @@ import { isSidebarUtilityPage } from "./sidebar/mainAppLocation";
+ import { onNavigationBlocked } from "../lib/navigationBlockers";
+ import { restoreFocusOnThreadReenter } from "../lib/terminalFocus";
+ import { SidebarThreadHeader } from "./sidebar/SidebarThreadHeader";
++import { SidebarSplitGroup } from "./sidebar/SidebarSplitGroup";
+ import { SidebarProjectScopeMenu } from "./sidebar/SidebarProjectScopeMenu";
+ import {
+   composerDraftHasUserContent,
+@@ -1755,6 +1762,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+   };
+ 
+   const navigateToDraft = (draftId: DraftId, state?: HistoryState) => {
++    const draft = useComposerDraftStore.getState().getDraftSession(draftId);
++    const shown = readShownSplitThread();
++    if (draft && shown)
++      showInActivePane(shown, scopeThreadRef(draft.environmentId, draft.threadId));
+     clearSelection();
+     if (isMobile) {
+       setOpenMobile(false);
+@@ -1922,6 +1933,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+       rangeSelectTo(threadKey, orderedThreadKeysRef.current, openThreadKey);
+       return;
+     }
++    const openRef = readShownSplitThread();
++    if (event.altKey && openRef && canOpenSplit(openRef, threadRef)) {
++      event.preventDefault();
++      splitWith(openRef, threadRef);
++      return;
++    }
++    if (openRef) showInActivePane(openRef, threadRef);
+     // macOS keeps counting quick clicks across rows, so only the open row's trailing click is a double-click.
+     if (routeThreadKey === threadKey) {
+       if (isTrailingDoubleClick(event.detail)) return;
+@@ -2287,7 +2305,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+       groupDragThreads(dragKey)[0]?.group?.name ||
+       (threadRef && readThreadShell(threadRef)?.title.trim()) ||
+       gt`Thread`;
+-    moveThreadContextDragGhost(point, { title, count: threads.length });
++    moveThreadContextDragGhost(point, { title, count: threads.length }, threads);
+     return true;
+   };
+   const dropThreadContextDrag = (point: { x: number; y: number }) => {
+@@ -3537,6 +3555,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+                 // With Labs off, an open window still offers its way back.
+                 canPopout: threadPopoutsSupported && (threadPopoutWindowsEnabled || wasPoppedOut),
+                 isPoppedOut: wasPoppedOut,
++                canSplit:
++                  routeTarget?.kind === "server" && canOpenSplit(routeTarget.threadRef, threadRef),
+                 ...(threadKey === routeThreadKey
+                   ? { shortcutLabel: (command) => shortcutLabelForCommand(keybindings, command) }
+                   : {}),
+@@ -3586,6 +3606,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+           case "ungroup":
+             void setThreadGroups(ungrouped([thread]));
+             return;
++          case "split":
++            if (routeTarget?.kind === "server") splitWith(routeTarget.threadRef, threadRef);
++            return;
+           case "popout":
+             if (wasPoppedOut) closeThreadPopout(threadRef);
+             else popOutThread(threadRef, messages);
+@@ -3964,6 +3987,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+           </SidebarGroup>
+         }
+       >
++        {showThreadList ? <SidebarSplitGroup /> : null}
+         <SidebarGroup className="flex-1" role="presentation">
+           {showRecentSearches ? (
+             <>
+diff --git a/apps/web/src/components/chat/ChatComposer.tsx b/apps/web/src/components/chat/ChatComposer.tsx
+index ab8aa8f27ba0232d98e5d603952212f606559b1b..2f211f6167930965fffaa2afca2a3e61957d4a22 100644
+--- a/apps/web/src/components/chat/ChatComposer.tsx
++++ b/apps/web/src/components/chat/ChatComposer.tsx
+@@ -3483,6 +3483,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+     deleteStashEntryStable,
+     toggleStashMenuStable,
+   } = useComposerStash({
++    composerFormRef,
+     environmentId,
+     linkedEnvironments,
+     composerDraftTarget,
+@@ -5295,7 +5296,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+             data-chat-composer-mobile-collapsed={isComposerCollapsedMobile ? "true" : "false"}
+             className={cn(
+               "rounded-2xl transition-[background-color] duration-200",
+-              "in-data-[thread-context-over]:bg-accent/45 in-data-[thread-context-over]:ring-1 in-data-[thread-context-over]:ring-inset in-data-[thread-context-over]:ring-primary/70",
++              "in-data-[thread-context-over=true]:bg-accent/45 in-data-[thread-context-over=true]:ring-1 in-data-[thread-context-over=true]:ring-inset in-data-[thread-context-over=true]:ring-primary/70",
+               isDragOverComposer ? "bg-accent/45 ring-1 ring-inset ring-primary/70" : null,
+               projectSelectionRequired ? "opacity-75" : null,
+               composerProviderState.composerSurfaceClassName,
+diff --git a/apps/web/src/components/chat/ChatHeader.tsx b/apps/web/src/components/chat/ChatHeader.tsx
+index e11599c182ce0e43c78aeed9e45ffef819cca717..21afb7a434b6994abf54ab84ec2e7da517a25d39 100644
+--- a/apps/web/src/components/chat/ChatHeader.tsx
++++ b/apps/web/src/components/chat/ChatHeader.tsx
+@@ -51,6 +51,7 @@ import { observeResize } from "~/lib/observeResize";
+ import { cn } from "~/lib/utils";
+ import { textDirection } from "~/textDirection";
+ import { useClientSettings } from "../../hooks/useSettings";
++import { SplitThreadButton } from "./SplitThreadButton";
+ import { GuestShareIndicator } from "./GuestShareControls";
+ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+ 
+@@ -60,6 +61,7 @@ interface ChatHeaderProps {
+   activeThreadTitle: string;
+   activeThreadLinkOrigin?: string | null | undefined;
+   isServerThread: boolean;
++  splitEnabled?: boolean;
+   activeProject: EnvironmentProject | null;
+   /** Where the thread came from: its parent, the thread it was forked from or that launched it. */
+   originTitle: string | null;
+@@ -92,6 +94,7 @@ export const ChatHeader = memo(function ChatHeader({
+   activeThreadTitle,
+   activeThreadLinkOrigin,
+   isServerThread,
++  splitEnabled,
+   activeProject,
+   originTitle,
+   originDescription,
+@@ -485,6 +488,7 @@ export const ChatHeader = memo(function ChatHeader({
+           ) : null}
+         </WorkspaceBreadcrumbItem>
+       </WorkspaceBreadcrumb>
++      {splitEnabled ? <SplitThreadButton main={activeThreadRef} /> : null}
+       {isServerThread ? <GuestShareIndicator threadRef={activeThreadRef} /> : null}
+     </div>
+   );
+diff --git a/apps/web/src/components/chat/threadContextDrag.ts b/apps/web/src/components/chat/threadContextDrag.ts
+index c15cc3e599c1621dcb2858902dc658c8f7d1165b..9e82c74cea9c2770bfcd11188350b57a93e1ed64 100644
+--- a/apps/web/src/components/chat/threadContextDrag.ts
++++ b/apps/web/src/components/chat/threadContextDrag.ts
+@@ -1,9 +1,12 @@
++import { parseScopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+ import { type RefObject, useEffect, useEffectEvent, useSyncExternalStore } from "react";
+ 
++import { resolveSplitDrop, showSplitDrop } from "../../threadSplitStore";
+ import type { ThreadContextDropRef } from "./threadContextDrop.logic";
+ 
+ export const THREAD_CONTEXT_DROP_EVENT = "t3-thread-context-drop";
++export const THREAD_SPLIT_DROP_EVENT = "t3-thread-split-drop";
+ 
+ export function useThreadContextDrop(
+   targetRef: RefObject<EventTarget | null>,
+@@ -64,30 +67,52 @@ export function useThreadContextDragGhost(): ThreadContextDragGhost | null {
+ 
+ let overTarget: HTMLElement | null = null;
+ 
+-function findDropTarget(point: { x: number; y: number }): HTMLElement | null {
+-  return (
+-    document
+-      .elementFromPoint(point.x, point.y)
+-      ?.closest<HTMLElement>(`[${DROP_TARGET_ATTRIBUTE}]`) ?? null
++function findDropTarget(point: { x: number; y: number }, threads: readonly ThreadContextDropRef[]) {
++  // The composer inside a pane still accepts context, including multi-selection.
++  const [top, below] = document.elementsFromPoint(point.x, point.y);
++  const element = top?.closest("[data-split-divider]") ? below : top;
++  const target = element?.closest<HTMLElement>(
++    threads[0]?.movesPane ? "[data-split-pane]" : `[${DROP_TARGET_ATTRIBUTE}], [data-split-pane]`,
+   );
++  if (!target) return null;
++  const paneKey = target.dataset.splitPane;
++  if (!paneKey) return { target, split: null };
++  const grid = target.closest<HTMLElement>("[data-thread-split-main]");
++  const main = parseScopedThreadKey(grid?.dataset.threadSplitMain ?? "");
++  const pane = parseScopedThreadKey(paneKey);
++  const [other] = threads;
++  if (!grid || !main || !pane || !other || threads.length !== 1) return null;
++  const box = target.getBoundingClientRect();
++  const split = resolveSplitDrop(
++    main,
++    scopeThreadRef(other.environmentId, other.threadId),
++    pane,
++    { x: (point.x - box.left) / box.width, y: (point.y - box.top) / box.height },
++    other.splitEligible,
++  );
++  return split && { target: grid, split };
+ }
+ 
+ export function moveThreadContextDrag(
+   point: { x: number; y: number },
+   label: { title: string; count: number },
++  threads: readonly ThreadContextDropRef[] = [],
+ ) {
+-  const target = findDropTarget(point);
++  const drop = findDropTarget(point, threads);
++  const target = drop && !drop.split ? drop.target : null;
+   if (target !== overTarget) {
+     overTarget?.removeAttribute(DROP_OVER_ATTRIBUTE);
+     target?.setAttribute(DROP_OVER_ATTRIBUTE, "true");
+     overTarget = target;
+   }
++  showSplitDrop(drop?.split ?? null);
+   setGhost({ x: point.x, y: point.y, ...label });
+ }
+ 
+ export function endThreadContextDrag() {
+   overTarget?.removeAttribute(DROP_OVER_ATTRIBUTE);
+   overTarget = null;
++  showSplitDrop(null);
+   setGhost(null);
+ }
+ 
+@@ -95,9 +120,13 @@ export function dropThreadContext(
+   point: { x: number; y: number },
+   threads: ReadonlyArray<ThreadContextDropRef>,
+ ): boolean {
+-  const target = findDropTarget(point);
+-  if (!target || threads.length === 0) return false;
+-  target.dispatchEvent(new CustomEvent(THREAD_CONTEXT_DROP_EVENT, { detail: threads }));
++  const drop = findDropTarget(point, threads);
++  if (!drop || threads.length === 0) return false;
++  if (drop.split) {
++    drop.target.dispatchEvent(new CustomEvent(THREAD_SPLIT_DROP_EVENT, { detail: drop.split }));
++  } else {
++    drop.target.dispatchEvent(new CustomEvent(THREAD_CONTEXT_DROP_EVENT, { detail: threads }));
++  }
+   return true;
+ }
+ 
+diff --git a/apps/web/src/components/chat/threadContextDrop.logic.ts b/apps/web/src/components/chat/threadContextDrop.logic.ts
+index 60314cf6628a6d6b776d5ae0bc86072e5c6704eb..0b092129e78d510d9727579f5d04c6c3af3e11fa 100644
+--- a/apps/web/src/components/chat/threadContextDrop.logic.ts
++++ b/apps/web/src/components/chat/threadContextDrop.logic.ts
+@@ -1,7 +1,12 @@
+ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+ import { threadContextRecord } from "@t3tools/shared/composerContextReferences";
+ 
+-export type ThreadContextDropRef = ScopedThreadRef & { readonly title?: string };
++export type ThreadContextDropRef = ScopedThreadRef & {
++  readonly title?: string;
++  readonly splitEligible?: boolean;
++  /** A pane dragged by its header only moves; it is never attached to a message. */
++  readonly movesPane?: boolean;
++};
+ 
+ export function droppedThreadContextRecord(
+   ref: ThreadContextDropRef,
+diff --git a/apps/web/src/components/chat/useChatShortcuts.ts b/apps/web/src/components/chat/useChatShortcuts.ts
+index d2432f8e98560180cb19672f6c4a502b8ba14703..9f65edbc63a63fb57c7840d64b549d4a15270182 100644
+--- a/apps/web/src/components/chat/useChatShortcuts.ts
++++ b/apps/web/src/components/chat/useChatShortcuts.ts
+@@ -20,6 +20,7 @@ import { getTerminalFocusOwner, type TerminalFocusOwner } from "../../lib/termin
+ import type { ComposerHandleRef } from "../../composerHandleContext";
+ import { isRightPanelShortcutBlockedByContextMenu } from "../../shortcuts/rightPanelShortcuts";
+ import type { BranchToolbarHandle } from "../BranchToolbar";
++import type { SplitSurface } from "../../threadSplitStore";
+ import { setThreadFindSelection } from "./threadFindStore";
+ import { isInsideComposerFloatingLayer } from "./composerEventScope";
+ import {
+@@ -56,6 +57,12 @@ const SIDE_CHAT_OWN_COMMANDS: ReadonlySet<KeybindingCommand> = new Set([
+   "thread.previousTurn",
+   "thread.nextTurn",
+ ]);
++const SPLIT_SURFACE_COMMANDS: Partial<Record<KeybindingCommand, SplitSurface>> = {
++  "terminal.toggle": "terminal",
++  "rightPanel.toggle": "panel",
++  "threadPanel.toggle": "details",
++  "diff.toggle": "diff",
++};
+ // The narrow right panel renders as a sheet-popup, so it must not block closing itself.
+ const OPEN_LAYER = `:is(${TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR}):not([data-slot="sheet-popup"])`;
+ const OPEN_LAYER_EXCEPT_THREAD_DETAILS = `${OPEN_LAYER}:not([data-slot="popover-popup"][data-workspace-area="details"])`;
+@@ -85,11 +92,6 @@ function trackPopupOwner(target: EventTarget | null) {
+ 
+ const onPopupOwnerEvent = (event: Event) => trackPopupOwner(event.target);
+ 
+-/** Whether a key event belongs to a side chat: pressed in its pane or in a popup it opened. */
+-export function isSideChatShortcutTarget(target: EventTarget | null): boolean {
+-  return sideChatOwnerFor(target) !== null;
+-}
+-
+ /**
+  * Whether a side chat's key was pressed in its pane or a composer popup. Its other popups,
+  * such as a message menu, keep their keys: neither chat acts on them.
+@@ -101,7 +103,8 @@ export function isSideChatCommandTarget(target: EventTarget | null): boolean {
+   );
+ }
+ 
+-function sideChatOwnerFor(target: EventTarget | null): Element | null {
++/** The pane that owns this element or the popup it opened. */
++export function sideChatOwnerFor(target: EventTarget | null): Element | null {
+   if (!isElementOfAnyWindow(target)) return null;
+   const pane = target.closest("[data-side-chat-pane]");
+   if (pane) return pane;
+@@ -127,12 +130,13 @@ function selectedThreadFindQuery(doc: Document, threadKey: string): string {
+ interface ChatShortcutsInput {
+   readonly enabled: boolean;
+   /**
+-   * A side chat inside another chat handles its pane's find and queue, composer chords, and
+-   * the popups it portals out via a capture listener on `window`, while keeping Escape find
+-   * dismissal on its pane and leaving non-composer window shortcuts to the outer chat.
++   * An embedded chat handles its pane's commands and composer popups. Split peers also
++   * handle stop, while the outer chat keeps window shortcuts.
+    */
+   readonly embedded?: boolean;
+   readonly composerElement?: HTMLElement | null;
++  /** For a split pane: makes it the active one and opens the surface there. */
++  readonly openSurface?: ((surface: SplitSurface) => void) | undefined;
+   readonly keybindings: ResolvedKeybindingsConfig;
+   readonly scriptKeybindings: ResolvedKeybindingsConfig;
+   readonly getShortcutContext: (target: EventTarget | null) => ShortcutMatchContext & {
+@@ -228,9 +232,6 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
+     return true;
+   };
+   const handleShortcut = useEffectEvent((event: KeyboardEvent) => {
+-    if (isElementOfAnyWindow(event.target) && event.target.closest("[data-keybinding-capture]")) {
+-      return;
+-    }
+     const doc = eventDocument(event);
+     const { keybindings } = input;
+     if (preventRepeatedTerminalCloseShortcut(event, keybindings)) {
+@@ -243,7 +244,9 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
+       return;
+     }
+     if (!input.enabled || isCommandPaletteOpen(view)) return;
+-    const inSideChatPane = sideChatOwnerFor(event.target) !== null;
++    const sideChatOwner = sideChatOwnerFor(event.target);
++    const inSideChatPane = sideChatOwner !== null;
++    if (sideChatOwner?.closest("[data-thread-split-main]")) return;
+     if (!inSideChatPane && handleFindShortcut(event)) return;
+     const terminalFocusOwner = getTerminalFocusOwner(doc);
+     if (event.defaultPrevented && terminalFocusOwner === null) return;
+@@ -324,7 +327,7 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
+     event.preventDefault();
+     event.stopPropagation();
+   });
+-  const handleEscape = useEffectEvent((event: KeyboardEvent) => {
++  const handleEscape = useEffectEvent((event: KeyboardEvent, pane: HTMLElement | null) => {
+     if (
+       event.key !== "Escape" ||
+       (!embedded && !input.enabled) ||
+@@ -332,7 +335,8 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
+       event.isComposing ||
+       event.keyCode === 229 ||
+       isCommandPaletteOpen(view) ||
+-      (sideChatOwnerFor(event.target) !== null) !== embedded
++      sideChatOwnerFor(event.target) !== pane ||
++      (pane && !event.composedPath().includes(pane))
+     )
+       return;
+     if (input.threadFindActive) {
+@@ -348,47 +352,53 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
+     const run = input.commands["thread.stop"];
+     const terminalFocusOwner = getTerminalFocusOwner(owner);
+     if (!run || run({ event, terminalFocusOwner }) === false) return;
+-    popupOwners.delete(owner);
++    if (!pane) popupOwners.delete(owner);
+     event.preventDefault();
+     event.stopPropagation();
+   });
+-  const handleSideChatShortcut = useEffectEvent((event: KeyboardEvent, pane: HTMLElement) => {
++  const handleSideChatShortcut = useEffectEvent((event: KeyboardEvent, splitPeer: boolean) => {
+     if (event.defaultPrevented || isCommandPaletteOpen(view)) return;
+-    if (sideChatOwnerFor(event.target) !== pane || !isSideChatCommandTarget(event.target)) return;
++    if (!isSideChatCommandTarget(event.target)) return;
++    if (input.threadFindActive && event.key === "Escape") return;
+     if (handleFindShortcut(event)) return;
++    const ownsCommand = (candidate: KeybindingCommand) =>
++      SIDE_CHAT_OWN_COMMANDS.has(candidate) ||
++      (splitPeer &&
++        (candidate === "thread.stop" || SPLIT_SURFACE_COMMANDS[candidate] !== undefined));
+     const command = resolveChatShortcutCommand(event, input.keybindings, input.scriptKeybindings, {
+       matchCommand: (candidate) =>
+-        SIDE_CHAT_OWN_COMMANDS.has(candidate) || COMPOSER_SHORTCUT_COMMANDS.has(candidate),
++        ownsCommand(candidate) || COMPOSER_SHORTCUT_COMMANDS.has(candidate),
+       readContext: () => input.getShortcutContext(event.target),
+     });
+-    if (
+-      command === "chat.find" &&
+-      pane.ownerDocument.querySelector(OPEN_LAYER_EXCEPT_THREAD_DETAILS)
+-    )
++    if (command === "chat.find" && view.document.querySelector(OPEN_LAYER_EXCEPT_THREAD_DETAILS))
+       return;
+     let run: ChatShortcutHandler | undefined;
+-    if (command && SIDE_CHAT_OWN_COMMANDS.has(command)) run = input.commands[command];
+-    else if (
++    if (command && ownsCommand(command)) {
++      if (command === "thread.stop" && deferEscapeStop(event, view.document)) return;
++      const surface = splitPeer ? SPLIT_SURFACE_COMMANDS[command] : undefined;
++      run = surface ? () => input.openSurface?.(surface) : input.commands[command];
++    } else if (
+       command &&
+       (isInsideComposerFloatingLayer(event.target) ||
+         (event.target instanceof Node && composerElement?.contains(event.target)))
+     ) {
+-      if (isComposerBehindModal(pane.ownerDocument, { embedded: true })) return;
++      if (isComposerBehindModal(view.document, { embedded: !splitPeer })) return;
+       run = composerShortcutCommands(input.composerRef, input.branchToolbarRef)[command];
+     }
+     if (!run || run({ event, terminalFocusOwner: null }) === false) return;
+     event.preventDefault();
+     event.stopPropagation();
+   });
+-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- attaches window capture shortcut/popup-owner listeners and pane/window bubble find-dismissal listeners
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- attaches window capture shortcut/popup-owner listeners and pane/window bubble Escape listeners
+   useEffect(() => {
+     const pane = embedded
+       ? (composerElement?.closest<HTMLElement>("[data-side-chat-pane]") ?? null)
+       : null;
+-    const target: Pick<HTMLElement, "addEventListener" | "removeEventListener"> | null = embedded
+-      ? pane
+-      : view;
+-    if (!target) return;
++    if (embedded && !pane) return;
++    const splitPeer = pane?.closest("[data-thread-split-main]") != null;
++    // Split peers wait for React and document Escape handlers. A side panel must beat its sheet.
++    const target: Pick<HTMLElement, "addEventListener" | "removeEventListener"> =
++      pane && !splitPeer ? pane : view;
+     const paneWindow = view;
+     const hasPaneInWindow = () =>
+       [...embeddedPanes].some((other) => other.ownerDocument.defaultView === paneWindow);
+@@ -400,9 +410,14 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
+       embeddedPanes.add(pane);
+       trackPopupOwner(paneWindow.document.activeElement);
+     }
+-    const onKeyDownCapture = (event: KeyboardEvent) =>
+-      pane ? handleSideChatShortcut(event, pane) : handleShortcut(event);
+-    const onKeyDown = (event: KeyboardEvent) => handleEscape(event);
++    const onKeyDownCapture = (event: KeyboardEvent) => {
++      if (pane && sideChatOwnerFor(event.target) !== pane) return;
++      if (isElementOfAnyWindow(event.target) && event.target.closest("[data-keybinding-capture]"))
++        return;
++      if (pane) handleSideChatShortcut(event, splitPeer);
++      else handleShortcut(event);
++    };
++    const onKeyDown = (event: KeyboardEvent) => handleEscape(event, pane);
+     paneWindow.addEventListener("keydown", onKeyDownCapture, true);
+     target.addEventListener("keydown", onKeyDown);
+     return () => {
+diff --git a/apps/web/src/components/chat/useComposerStash.ts b/apps/web/src/components/chat/useComposerStash.ts
+index 96448efdb98ad063622045f135986e5170d4acf6..1bf357c1526447a88daa1b2968b4821313fffb97 100644
+--- a/apps/web/src/components/chat/useComposerStash.ts
++++ b/apps/web/src/components/chat/useComposerStash.ts
+@@ -85,7 +85,7 @@ import { BackgroundThreadContext, HiddenThreadContext } from "./backgroundThread
+ import { isInsideRestingComposerControlScope } from "./composerEventScope";
+ import { isComposerBehindModal } from "./composerFocusRedirect";
+ import { isEditableFocused } from "../../lib/editableFocus";
+-import { isSideChatCommandTarget, isSideChatShortcutTarget } from "./useChatShortcuts";
++import { isSideChatCommandTarget, sideChatOwnerFor } from "./useChatShortcuts";
+ import { useStableCallback } from "../../hooks/useStableCallback";
+ 
+ export interface QueuedMessageStashMove {
+@@ -117,6 +117,7 @@ export function useComposerStash(input: {
+   readonly attachmentTargetKey: string;
+   readonly hasPendingKeys?: boolean;
+   readonly isComposerDraftTargetOpen: (targetKey: string) => boolean;
++  readonly composerFormRef: RefObject<HTMLFormElement | null>;
+   readonly composerEditorRef: RefObject<ComposerPromptEditorHandle | null>;
+   readonly isRevertingCheckpoint: () => boolean;
+   readonly pendingThreadImportsRef: RefObject<Map<string, number>>;
+@@ -159,6 +160,7 @@ export function useComposerStash(input: {
+     composerThreadContexts,
+     attachmentTargetKey,
+     isComposerDraftTargetOpen,
++    composerFormRef,
+     composerEditorRef,
+     isRevertingCheckpoint,
+     pendingThreadImportsRef,
+@@ -983,10 +985,13 @@ export function useComposerStash(input: {
+         view,
+         context: readShortcutContext,
+         // A side chat's composer claims the keys pressed in its pane or its popups; the main one takes the rest.
+-        when: (event) => isSideChatShortcutTarget(event.target) === embedded,
++        when: (event) => {
++          const pane = sideChatOwnerFor(event.target);
++          return embedded ? pane?.contains(composerFormRef.current) === true : pane === null;
++        },
+       },
+     );
+-  }, [embedded, hiddenThread, handleStashShortcut, readShortcutContext, view]);
++  }, [embedded, hiddenThread, composerFormRef, handleStashShortcut, readShortcutContext, view]);
+ 
+   return {
+     stashQueue,
+diff --git a/apps/web/src/components/sidebar/SidebarThreadRow.tsx b/apps/web/src/components/sidebar/SidebarThreadRow.tsx
+index dbbc76aa9ce5ce124ab7e6d895844a064c9595d1..5d9f502a90f3db4b03696c51eecac947707767fd 100644
+--- a/apps/web/src/components/sidebar/SidebarThreadRow.tsx
++++ b/apps/web/src/components/sidebar/SidebarThreadRow.tsx
+@@ -1,3 +1,4 @@
++import { SplitPlaceIcon } from "./SplitPlaceIcon";
+ import { formatModelSlugName } from "@t3tools/shared/model";
+ import { useSharedThreadPullRequestBadge } from "~/state/pullRequests";
+ import { useAtomMount, useAtomValue } from "@effect/atom-react";
+@@ -1210,6 +1211,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+     />
+   );
+ 
++  const splitPlaceIcon = props.preview ? null : <SplitPlaceIcon threadRef={threadRef} />;
+   const threadPrefetch = useThreadIntentPrefetch(threadRef);
+   // A preview's sample thread does not exist on the server, so hovering it fetches nothing.
+   const intentPrefetch = props.preview ? NO_INTENT_PREFETCH : threadPrefetch;
+@@ -2044,6 +2046,12 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+         >
+           {/* `contents` keeps one-line rows a single flex row. */}
+           <div className={multiline ? "flex h-6 min-w-0 items-center gap-2.5" : "contents"}>
++            {/* A folder's rows are indented, so the icon goes under the folder's own. */}
++            {inFolder && !outline ? (
++              <span className="absolute start-[11px] flex">{splitPlaceIcon}</span>
++            ) : (
++              splitPlaceIcon
++            )}
+             {inFolder || !shows("projectIcon") ? null : (
+               <span
+                 className={cn(
+@@ -2295,6 +2303,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+                 LINE_BADGE_ROOM_CLASS_NAME,
+               )}
+             >
++              {splitPlaceIcon}
+               {draftIndicator}
+               {renderLine("top", topTokens.slice(0, leadingTopTokens))}
+               {/* Left of the status slot, the pin would slide when hover swaps the
+diff --git a/apps/web/src/components/threadActionMenu.logic.ts b/apps/web/src/components/threadActionMenu.logic.ts
+index f409b3ca39a34bd2dc4e104588b006d10d1334f0..a7d21a9b85c4fc7cd84291ddd49416b37a162068 100644
+--- a/apps/web/src/components/threadActionMenu.logic.ts
++++ b/apps/web/src/components/threadActionMenu.logic.ts
+@@ -9,6 +9,7 @@ import type { MessageResolver } from "../i18n/messages";
+ export type ThreadActionMenuId =
+   | "find"
+   | "popout"
++  | "split"
+   | "new-thread-on-branch"
+   | "turn-into-project"
+   | "project-settings"
+@@ -159,6 +160,7 @@ export type SidebarThreadMenuState = Omit<
+   readonly supports: Omit<ThreadActionMenuState["supports"], "autoSettleOptOut">;
+   /** Delete asks first only while the confirm setting is on, so only then does it read Delete…. */
+   readonly confirmsDelete: boolean;
++  readonly canSplit?: boolean;
+ };
+ 
+ /**
+@@ -171,6 +173,7 @@ export function threadActionRequiresOperate(action: ThreadActionMenuId): boolean
+     "organize",
+     "hand-off",
+     "popout",
++    "split",
+     "new-thread-on-branch",
+     "project-settings",
+     "mark-unread",
+@@ -501,6 +504,9 @@ export function buildSidebarThreadMenuItems(
+     ],
+     [
+       ...(state.branch ? [newThreadOnBranchItem(state.branch, resolve)] : []),
++      ...(state.canSplit
++        ? [{ id: "split" as const, label: resolve(msg("Open in split view")) }]
++        : []),
+       ...(state.canPopout
+         ? [
+             {
+diff --git a/apps/web/src/hooks/useHandleNewThread.ts b/apps/web/src/hooks/useHandleNewThread.ts
+index 17e1a8b8fb8e402769ac32f9477c580ba0891916..891da38b6527f756bdf2bff8c0e5db167d93f361 100644
+--- a/apps/web/src/hooks/useHandleNewThread.ts
++++ b/apps/web/src/hooks/useHandleNewThread.ts
+@@ -20,6 +20,7 @@ import {
+ import { hasPendingKeys } from "../components/chat/pendingKeys";
+ import { countPreparingComposerImages } from "../components/chat/preparingComposerImages";
+ import { newDraftId, newThreadId } from "../lib/utils";
++import { placeNewThread } from "../threadSplitStore";
+ import { orderItemsByPreferredIds } from "../components/Sidebar.logic";
+ import {
+   deriveLogicalProjectKeyFromSettings,
+@@ -377,6 +378,7 @@ export function createNewThreadHandler(router: AnyRouter) {
+         ) {
+           return opened;
+         }
++        placeNewThread(scopeThreadRef(projectRef.environmentId, emptyStoredDraftThread.threadId));
+         await router.navigate({
+           to: "/draft/$draftId",
+           params: { draftId: emptyStoredDraftThread.draftId },
+@@ -446,6 +448,7 @@ export function createNewThreadHandler(router: AnyRouter) {
+       }
+       seedPrompt(draftId);
+       defaultEnvMode?.applyProjectFile(draftId);
++      placeNewThread(scopeThreadRef(projectRef.environmentId, threadId));
+       await router.navigate({
+         to: "/draft/$draftId",
+         params: { draftId },
+diff --git a/apps/web/src/lib/sideChatPane.ts b/apps/web/src/lib/sideChatPane.ts
+index e9e299dec06f201e7f0d772abbd39ffeccf79f89..7e3d8ce219047046ff22db253a2572f2c983d098 100644
+--- a/apps/web/src/lib/sideChatPane.ts
++++ b/apps/web/src/lib/sideChatPane.ts
+@@ -16,6 +16,7 @@ import { linkedThreadRouteParams } from "../linkedThreadSurface";
+ import { isElementOfAnyWindow } from "./ownerWindow";
+ import { openPanelInPlace, rightPanelHostRef, useRightPanelStore } from "../rightPanelStore";
+ import { isThreadPoppedOut } from "../threadPopoutStore";
++import type { SplitSurface } from "../threadSplitStore";
+ 
+ /** Whether an event started in the side chat pane (`data-side-chat-pane`), which the main chat ignores. */
+ export function isInSideChatPane(target: EventTarget | null): boolean {
+@@ -32,6 +33,8 @@ export interface SideChatParentPanel {
+   readonly hostRef: ScopedThreadRef;
+   readonly openToolDiff: (target: ToolCallDiffTarget) => void;
+   readonly runShellCommand: (command: string) => void;
++  /** A split pane opens its own thread's surfaces; a side chat leaves them to its parent. */
++  readonly openSurface?: (surface: SplitSurface) => void;
+ }
+ 
+ /**
+diff --git a/apps/web/src/components/chat/EmbeddedThread.tsx b/apps/web/src/components/chat/EmbeddedThread.tsx
+new file mode 100644
+--- /dev/null
++++ b/apps/web/src/components/chat/EmbeddedThread.tsx
+@@ -0,0 +1,68 @@
++import type { ScopedThreadRef } from "@t3tools/contracts/environment";
++import { useGT } from "gt-react";
++import { useEffect, useEffectEvent } from "react";
++
++import { ComposerHandleContext } from "../../composerHandleContext";
++import type { SideChatParentPanel } from "../../lib/sideChatPane";
++import { showPanelOnPage } from "../../rightPanelStore";
++import { useQuietThreadShell } from "../../state/entities";
++import { useEnvironmentQuery } from "../../state/query";
++import { useEnvironmentShellStatus } from "../../state/shell";
++import { threadFamilies } from "../../state/threads";
++import { useThreadPopout } from "../../threadPopoutStore";
++import { isThreadRouteSnapshotAuthoritative } from "../../threadRoutes";
++import ChatView from "../ChatView";
++import { PoppedOutThreadState } from "../ThreadPopoutHost";
++import { useOpenThreadFamily } from "../ThreadRouteView";
++import { BackgroundThreadContext } from "./backgroundThread";
++import { useActivateSplitPane } from "./useSplitPaneActions";
++
++/** A whole chat in a pane that is not the active one. */
++export function EmbeddedThread({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
++  const gt = useGT();
++  const activate = useActivateSplitPane(threadRef);
++  const shell = useQuietThreadShell(threadRef);
++  const shellLive = isThreadRouteSnapshotAuthoritative(
++    useEnvironmentShellStatus(threadRef.environmentId),
++  );
++  // The shell can omit a settled thread, so only the thread's family says whether it is gone.
++  const missing = shellLive && shell === null;
++  useOpenThreadFamily(threadRef, missing);
++  const family = useEnvironmentQuery(
++    missing ? threadFamilies.familyAtom(threadRef.environmentId, threadRef.threadId) : null,
++  );
++  const poppedOut = useThreadPopout(threadRef) !== undefined;
++  const panel: SideChatParentPanel = {
++    hostRef: threadRef,
++    openToolDiff: (target) => activate({ kind: "tool-diff", target }),
++    runShellCommand: (command) => activate({ kind: "shell-command", command }),
++    openSurface: (surface) => activate({ kind: "surface", surface }),
++  };
++  const { environmentId, threadId } = threadRef;
++  const showPanel = useEffectEvent(() => activate());
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers with the panel store: a file or subagent opened from this pane would stay out of sight until the pane is active
++  useEffect(() => {
++    if (poppedOut) return;
++    return showPanelOnPage({ environmentId, threadId }, () => showPanel());
++  }, [environmentId, poppedOut, threadId]);
++  if (poppedOut) return <PoppedOutThreadState threadRef={threadRef} />;
++  return shell === null ? (
++    <p className="p-3 text-xs text-muted-foreground" role="status">
++      {family.error ??
++        (family.isSuccess && !family.isPending
++          ? gt`This thread is no longer there.`
++          : gt`Loading the thread…`)}
++    </p>
++  ) : (
++    <BackgroundThreadContext value>
++      <ComposerHandleContext value={null}>
++        <ChatView
++          environmentId={threadRef.environmentId}
++          threadId={threadRef.threadId}
++          routeKind="server"
++          embedded={panel}
++        />
++      </ComposerHandleContext>
++    </BackgroundThreadContext>
++  );
++}
+diff --git a/apps/web/src/components/chat/SplitPaneHandover.tsx b/apps/web/src/components/chat/SplitPaneHandover.tsx
+new file mode 100644
+--- /dev/null
++++ b/apps/web/src/components/chat/SplitPaneHandover.tsx
+@@ -0,0 +1,110 @@
++import { Component, type RefObject } from "react";
++
++const SCROLLER = ".messages-timeline-scroll";
++const PICTURE = "data-split-picture";
++const COMPOSER = '[data-workspace-area="composer"] [contenteditable="true"]';
++/** A chat that takes longer than this to show has something to say about it. */
++const MAX_HOLD_MS = 1_500;
++
++const paneIn = (grid: HTMLElement | null, key: string) =>
++  grid?.querySelector<HTMLElement>(`[data-split-pane="${CSS.escape(key)}"]`) ?? null;
++
++/** A still copy of the messages a pane shows, placed where they are in it. */
++function takePicture(pane: HTMLElement | null) {
++  const scroller = pane?.querySelector<HTMLElement>(SCROLLER);
++  if (!pane || !scroller) return null;
++  const copy = scroller.cloneNode(true) as HTMLElement;
++  for (const element of copy.querySelectorAll("[id], [data-timeline-row-id], iframe")) {
++    if (element.namespaceURI !== "http://www.w3.org/2000/svg") element.removeAttribute("id");
++    element.removeAttribute("data-timeline-row-id");
++    if (element.localName === "iframe") element.remove();
++  }
++  // The chat's styles give the messages their side spacing only inside its canvas.
++  const { paddingLeft, paddingRight } = getComputedStyle(scroller);
++  Object.assign(copy.style, { paddingLeft, paddingRight });
++  const picture = document.createElement("div");
++  picture.style.cssText = scroller.closest<HTMLElement>("[data-chat-canvas]")?.style.cssText ?? "";
++  picture.className =
++    "pointer-events-none absolute z-10 overflow-hidden bg-background @container-size [&_*]:[animation:none]!";
++  picture.setAttribute(PICTURE, "");
++  picture.setAttribute("aria-hidden", "true");
++  picture.inert = true;
++  const from = pane.getBoundingClientRect();
++  const box = scroller.getBoundingClientRect();
++  Object.assign(picture.style, {
++    left: `${box.left - from.left - pane.clientLeft}px`,
++    top: `${box.top - from.top - pane.clientTop}px`,
++    width: `${box.width}px`,
++    height: `${box.height}px`,
++  });
++  picture.append(copy);
++  return { picture, copy, scrollTop: scroller.scrollTop };
++}
++
++function showsMessages(pane: HTMLElement) {
++  const scroller = pane.querySelector<HTMLElement>(`${SCROLLER}:not([${PICTURE}] *)`);
++  if (!scroller) return false;
++  const view = scroller.getBoundingClientRect();
++  return [...scroller.querySelectorAll<HTMLElement>("[data-timeline-row-id]")].some((row) => {
++    const box = row.getBoundingClientRect();
++    return (
++      box.height > 0 &&
++      box.bottom > view.top &&
++      box.top < view.bottom &&
++      row.checkVisibility({ opacityProperty: true, visibilityProperty: true })
++    );
++  });
++}
++
++function holdPicture(pane: HTMLElement, taken: NonNullable<ReturnType<typeof takePicture>>) {
++  const { picture, copy, scrollTop } = taken;
++  pane.append(picture);
++  copy.scrollTop = scrollTop;
++  const until = performance.now() + MAX_HOLD_MS;
++  let framesShown = 0;
++  const check = () => {
++    if (!picture.isConnected) return;
++    // The first rows can still move while the list measures them.
++    framesShown = showsMessages(pane) ? framesShown + 1 : 0;
++    if (framesShown > 1 || performance.now() > until) picture.remove();
++    else requestAnimationFrame(check);
++  };
++  requestAnimationFrame(check);
++}
++
++/**
++ * Making another pane active builds the chat of the pane that was active again, and its messages
++ * take a few frames to appear. This keeps a picture of them in place until they do, and keeps the
++ * keyboard in the message box that was clicked, which the active pane's own chat replaces.
++ * A class, because only `getSnapshotBeforeUpdate` sees the page before React changes it.
++ */
++export class SplitPaneHandover extends Component<{
++  readonly activeKey: string | null;
++  readonly gridRef: RefObject<HTMLElement | null>;
++}> {
++  override getSnapshotBeforeUpdate(previous: Readonly<{ activeKey: string | null }>) {
++    const left = previous.activeKey;
++    const { activeKey, gridRef } = this.props;
++    if (left === null || activeKey === null || left === activeKey) return null;
++    const focused = paneIn(gridRef.current, activeKey)?.contains(document.activeElement) ?? false;
++    const wasTyping = focused && document.activeElement?.matches(COMPOSER) === true;
++    return { left, activeKey, wasTyping, taken: takePicture(paneIn(gridRef.current, left)) };
++  }
++
++  override componentDidUpdate(
++    _props: unknown,
++    _state: unknown,
++    snapshot: ReturnType<SplitPaneHandover["getSnapshotBeforeUpdate"]>,
++  ) {
++    if (!snapshot) return;
++    const { left, activeKey, wasTyping, taken } = snapshot;
++    const grid = this.props.gridRef.current;
++    const pane = paneIn(grid, left);
++    if (pane && taken) holdPicture(pane, taken);
++    if (wasTyping) paneIn(grid, activeKey)?.querySelector<HTMLElement>(COMPOSER)?.focus();
++  }
++
++  override render() {
++    return null;
++  }
++}
+diff --git a/apps/web/src/components/chat/SplitThreadButton.tsx b/apps/web/src/components/chat/SplitThreadButton.tsx
+new file mode 100644
+--- /dev/null
++++ b/apps/web/src/components/chat/SplitThreadButton.tsx
+@@ -0,0 +1,222 @@
++import {
++  scopedProjectKey,
++  scopedThreadKey,
++  scopeProjectRef,
++  scopeThreadRef,
++} from "@t3tools/client-runtime/environment";
++import { threadLinkMatcher } from "@t3tools/client-runtime/thread-link-picker";
++import { splitCandidates, splitLayout } from "../../threadSplit";
++import type { ScopedThreadRef } from "@t3tools/contracts/environment";
++import { T, useGT } from "gt-react";
++import {
++  Columns2Icon,
++  Grid2x2Icon,
++  MessageSquareIcon,
++  Rows2Icon,
++  SquarePenIcon,
++} from "lucide-react";
++import { useState } from "react";
++
++import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
++import { usePaletteThreadShells, useProjects, useQuietThreadShell } from "../../state/entities";
++import { useConnectedEnvironmentIds, useEnvironmentIdentities } from "../../state/environments";
++import { useThreadSearch } from "../../state/queries";
++import { textDirection } from "../../textDirection";
++import { useThreadPopoutStore } from "../../threadPopoutStore";
++import {
++  closeSplit,
++  exitSplit,
++  setPairStacked,
++  splitWith,
++  startThreadBeside,
++  useThreadSplit,
++} from "../../threadSplitStore";
++import { Button } from "../ui/button";
++import { Command, CommandInput, CommandItem, CommandList } from "../ui/command";
++import { PickerRowContent } from "../ui/picker-row-content";
++import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
++import { SharedTooltipTrigger } from "../ui/shared-tooltip";
++import { Toggle, ToggleGroup } from "../ui/toggle-group";
++import { SplitPaneHeader } from "./SplitThreadPanes";
++
++export function SplitThreadButton({ main }: { main: ScopedThreadRef }) {
++  const gt = useGT();
++  const [open, setOpen] = useState(false);
++  const split = useThreadSplit();
++  const newThread = useNewThreadHandler();
++  const shell = useQuietThreadShell(main);
++  const { peers, canAdd, panes } = splitLayout(split, main);
++  const { columns, rows } = split.capacity;
++  const canSwitch = peers.length === 1 && columns === 2 && rows === 2;
++  const stacked = panes.length === 2 && panes[0]?.columnSpan === 2;
++  if (!canAdd && peers.length === 0) return null;
++  const label = gt`Split view`;
++  const close = () => setOpen(false);
++  return (
++    <Popover open={open} onOpenChange={setOpen}>
++      <SharedTooltipTrigger
++        label={label}
++        side="bottom"
++        render={
++          <PopoverTrigger
++            render={<Button size={peers.length ? "xs" : "icon-sm"} variant="ghost-muted" />}
++            aria-label={label}
++          >
++            {peers.length > 1 ? <Grid2x2Icon /> : stacked ? <Rows2Icon /> : <Columns2Icon />}
++            {peers.length ? peers.length + 1 : null}
++          </PopoverTrigger>
++        }
++      />
++      <PopoverPopup align="end" width="md" padding="none" aria-label={label}>
++        {canSwitch ? (
++          <div className="flex justify-center border-b border-border p-2">
++            <ToggleGroup
++              aria-label={label}
++              value={[stacked ? "stacked" : "columns"]}
++              onValueChange={([next]) => {
++                if (next) setPairStacked(next === "stacked");
++              }}
++            >
++              <Toggle value="columns">
++                <Columns2Icon />
++                {gt`Side by side`}
++              </Toggle>
++              <Toggle value="stacked">
++                <Rows2Icon />
++                {gt`Stack vertically`}
++              </Toggle>
++            </ToggleGroup>
++          </div>
++        ) : null}
++        {peers.map((ref) => (
++          <SplitPaneHeader
++            key={scopedThreadKey(ref)}
++            threadRef={ref}
++            onActivate={close}
++            onClose={() => closeSplit(ref)}
++          />
++        ))}
++        {canAdd && shell ? (
++          <div className="border-b border-border p-1">
++            <Button
++              variant="ghost"
++              size="sm"
++              onClick={() => {
++                close();
++                void startThreadBeside(() =>
++                  newThread(scopeProjectRef(shell.environmentId, shell.projectId)),
++                );
++              }}
++            >
++              <SquarePenIcon />
++              {gt`New thread here`}
++            </Button>
++          </div>
++        ) : null}
++        {canAdd ? (
++          <SplitThreadPicker
++            excluded={[main, ...peers]}
++            onSelect={(ref) => {
++              splitWith(main, ref);
++              close();
++            }}
++          />
++        ) : null}
++        {peers.length > 0 ? (
++          <div className="flex justify-end p-1">
++            <Button
++              variant="ghost-muted"
++              size="xs"
++              onClick={() => {
++                exitSplit();
++                close();
++              }}
++            >
++              <T>Exit split view</T>
++            </Button>
++          </div>
++        ) : null}
++      </PopoverPopup>
++    </Popover>
++  );
++}
++
++function SplitThreadPicker({
++  excluded,
++  onSelect,
++}: {
++  excluded: readonly ScopedThreadRef[];
++  onSelect: (ref: ScopedThreadRef) => void;
++}) {
++  const gt = useGT();
++  const [query, setQuery] = useState("");
++  const environments = useConnectedEnvironmentIds();
++  const labels = new Map(useEnvironmentIdentities().map((env) => [env.environmentId, env.label]));
++  const search = useThreadSearch(environments, query, { titlesOnly: true });
++  const threads = usePaletteThreadShells();
++  const projects = useProjects();
++  const popouts = useThreadPopoutStore((state) => state.popouts);
++  const names = new Map(
++    projects.map((project) => [
++      scopedProjectKey(scopeProjectRef(project.environmentId, project.id)),
++      project.title,
++    ]),
++  );
++  const matches = threadLinkMatcher(query);
++  const sorted = splitCandidates(threads, environments, [
++    ...excluded,
++    ...popouts.map((item) => item.threadRef),
++  ]).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
++  const candidates = sorted
++    .flatMap((thread) => {
++      const ref = scopeThreadRef(thread.environmentId, thread.id);
++      const key = scopedThreadKey(ref);
++      const project = names.get(
++        scopedProjectKey(scopeProjectRef(thread.environmentId, thread.projectId)),
++      );
++      const machine = environments.length > 1 ? labels.get(thread.environmentId) : undefined;
++      if (!matches(`${thread.title} ${project ?? ""} ${machine ?? ""}`)) return [];
++      return [{ key, ref, title: thread.title || gt`Untitled thread`, project, machine }];
++    })
++    .slice(0, 50);
++  return (
++    <Command mode="none" value={query} onValueChange={setQuery} aria-label={gt`Choose a thread`}>
++      <CommandInput placeholder={gt`Search threads or projects...`} />
++      <CommandList className="max-h-80 overflow-y-auto">
++        {candidates.length === 0 ? (
++          <div role="status" className="px-3 py-6 text-center text-sm text-muted-foreground">
++            {search.isPending ? (
++              gt`Searching…`
++            ) : search.failed ? (
++              gt`Search failed`
++            ) : (
++              <T>No active threads found.</T>
++            )}
++          </div>
++        ) : (
++          candidates.map(({ key, ref, title, project, machine }) => (
++            <CommandItem key={key} value={key} onClick={() => onSelect(ref)}>
++              <PickerRowContent
++                icon={<MessageSquareIcon aria-hidden className="size-4 shrink-0" />}
++                title={
++                  <span className="truncate" dir={textDirection(title)}>
++                    {title}
++                  </span>
++                }
++                description={
++                  project || machine ? (
++                    <span className="truncate text-xs text-muted-foreground">
++                      {project ? <bdi dir={textDirection(project)}>{project}</bdi> : null}
++                      {project && machine ? " · " : null}
++                      {machine ? <bdi dir={textDirection(machine)}>{machine}</bdi> : null}
++                    </span>
++                  ) : null
++                }
++              />
++            </CommandItem>
++          ))
++        )}
++      </CommandList>
++    </Command>
++  );
++}
+diff --git a/apps/web/src/components/chat/SplitThreadPanes.tsx b/apps/web/src/components/chat/SplitThreadPanes.tsx
+new file mode 100644
+--- /dev/null
++++ b/apps/web/src/components/chat/SplitThreadPanes.tsx
+@@ -0,0 +1,657 @@
++import {
++  parseScopedThreadKey,
++  scopedThreadKey,
++  scopeProjectRef,
++} from "@t3tools/client-runtime/environment";
++import { useAtomValue } from "@effect/atom-react";
++import { threadKey } from "@t3tools/client-runtime/state/entities";
++import {
++  moveSplitLine,
++  splitCapacity,
++  splitLayout,
++  splitLineParts,
++  splitLinesFor,
++  splitNeighbour,
++  type SplitAxis,
++  type SplitLines,
++  type SplitPane,
++} from "../../threadSplit";
++import type { ScopedThreadRef } from "@t3tools/contracts/environment";
++import { useNavigate } from "@tanstack/react-router";
++import { useGT } from "gt-react";
++import { Maximize2Icon, Minimize2Icon, PanelBottomIcon, PanelRightIcon, XIcon } from "lucide-react";
++import {
++  use,
++  useEffect,
++  useEffectEvent,
++  useLayoutEffect,
++  useRef,
++  type CSSProperties,
++  type MouseEvent,
++  type ReactNode,
++  type RefObject,
++} from "react";
++
++import { observeResize } from "../../lib/observeResize";
++import { cn } from "../../lib/utils";
++import { appAtomRegistry } from "../../rpc/atomRegistry";
++import { useHiddenThreadKeys, useProject, useQuietThreadShell } from "../../state/entities";
++import { environmentUnreachableAtom } from "../../state/presentation";
++import { useEnvironmentShellStatus } from "../../state/shell";
++import { type DraftId, useComposerDraftStore } from "../../composerDraftStore";
++import { openSplitThread } from "../../splitThreadRoute";
++import { textDirection } from "../../textDirection";
++import { isThreadRouteSnapshotAuthoritative } from "../../threadRoutes";
++import {
++  applySplitDrop,
++  closeSplit,
++  renameInSplit,
++  setSplitLines,
++  setZoomed,
++  showSplitOf,
++  splitCapacityAtom,
++  swapInSplit,
++  useIsZoomed,
++  useSplitDrop,
++  useSplitLines,
++  useThreadSplit,
++  type SplitDrop,
++} from "../../threadSplitStore";
++import { Button } from "../ui/button";
++import { SharedTooltipTrigger } from "../ui/shared-tooltip";
++import { HiddenThreadContext } from "./backgroundThread";
++import { EmbeddedThread } from "./EmbeddedThread";
++import { SplitPaneHandover } from "./SplitPaneHandover";
++import { startSplitPaneDrag } from "./splitPaneDrag";
++import { splitShortcutLabel, useSplitShortcuts, type SplitShortcut } from "./splitShortcuts";
++import { THREAD_SPLIT_DROP_EVENT } from "./threadContextDrag";
++import { useActivateSplitPane } from "./useSplitPaneActions";
++
++// Only the open thread's chat measures the space the sidebar, right panel and terminal leave.
++function observeSplitSize(grid: HTMLDivElement) {
++  const stop = observeResize(grid, ([entry]) => {
++    if (!entry) return;
++    const { width, height } = entry.contentRect;
++    const capacity = splitCapacity(width, height);
++    const current = appAtomRegistry.get(splitCapacityAtom);
++    if (current.columns !== capacity.columns || current.rows !== capacity.rows) {
++      appAtomRegistry.set(splitCapacityAtom, capacity);
++    }
++  });
++  return () => {
++    stop();
++    appAtomRegistry.set(splitCapacityAtom, splitCapacity(0, 0));
++  };
++}
++
++const MIN_PANE = { column: 280, row: 180 };
++/** How near, in percent, a dragged line jumps back in line with the rest of it. */
++const SNAP = 1.5;
++
++const lineAt = (axis: SplitAxis, index: number) =>
++  `clamp(min(${MIN_PANE[axis]}px, 50%), var(--split-${axis}-${index}), max(100% - ${MIN_PANE[axis]}px, 50%))`;
++
++const extent = (axis: SplitAxis, index: number, start: number, span: number) => {
++  const line = lineAt(axis, index);
++  return {
++    offset: start === 0 ? "0%" : line,
++    size: span === 2 ? "100%" : start === 0 ? line : `calc(100% - ${line})`,
++  };
++};
++
++const lineVariables = ({ column, row }: SplitLines) =>
++  ({
++    "--split-column-0": `${column[0]}%`,
++    "--split-column-1": `${column[1]}%`,
++    "--split-row-0": `${row[0]}%`,
++    "--split-row-1": `${row[1]}%`,
++  }) as CSSProperties;
++
++// Both parts of a line a pane spans are equal, so either one places it.
++const paneStyle = ({ column, row, columnSpan, rowSpan }: SplitPane): CSSProperties => {
++  const x = extent("column", row, column, columnSpan);
++  const y = extent("row", column, row, rowSpan);
++  return { left: x.offset, width: x.size, top: y.offset, height: y.size };
++};
++
++// Lets the chat drop what a short pane has no room for, as it does in a short window.
++const PANE_CONTAINER: CSSProperties = { containerName: "split-pane", containerType: "size" };
++
++// Something is nearly always fading or shining while several agents write, and each animation
++// redraws the window at the display's full rate. Only the active pane animates.
++const STILL =
++  "[&_.chat-markdown>*]:transition-none! [&_.chat-markdown-shiki]:transition-none! [&_.chat-markdown-mermaid]:transition-none! [&_.live-activity-focus]:hidden!";
++
++const COMPOSER = '[data-workspace-area="composer"] [contenteditable="true"]';
++
++const CONTROL =
++  'a, button, input, textarea, select, label, summary, audio, video, iframe, [contenteditable="true"], [aria-expanded], [role="button"], [role="link"], [role="separator"], [role^="menuitem"], [role="checkbox"], [role="switch"], [role="tab"], [role="option"]';
++
++// Making a pane active builds its chat again, which would undo what a control or a selection did.
++function isPlainClick(event: MouseEvent<HTMLElement>) {
++  const { target, currentTarget } = event;
++  return (
++    !event.defaultPrevented &&
++    target instanceof Element &&
++    // A menu opened from the pane is outside it, though React passes its clicks on.
++    currentTarget.contains(target) &&
++    target.closest(CONTROL) === null &&
++    (window.getSelection()?.isCollapsed ?? true)
++  );
++}
++
++const paneBorder = ({ column, row }: SplitPane) =>
++  cn("border-border", column > 0 && "border-l", row > 0 && "border-t");
++
++export function SplitThreadPanes({
++  main,
++  draftId,
++  children,
++}: {
++  main: ScopedThreadRef | null;
++  /** Set while the open thread is a draft. */
++  draftId: DraftId | null;
++  children: ReactNode;
++}) {
++  const navigate = useNavigate();
++  const gridRef = useRef<HTMLDivElement | null>(null);
++  const split = useThreadSplit();
++  const savedLines = useSplitLines();
++  const layout = main ? splitLayout(split, main) : null;
++  const mainKey = main ? scopedThreadKey(main) : null;
++  const panes = layout?.panes ?? [];
++  const mainPane = panes.find((pane) => scopedThreadKey(pane.ref) === mainKey);
++  const isSplit = panes.length > 1;
++  const isZoomed = useIsZoomed() && (layout?.peers.length ?? 0) > 0;
++  const lines = splitLinesFor(panes, savedLines);
++  const open = (ref: ScopedThreadRef) => void openSplitThread(navigate, ref);
++  const handleDrop = useEffectEvent((drop: SplitDrop) => {
++    applySplitDrop(drop);
++    if (drop.opens) open(drop.opens);
++  });
++  const enabled = mainKey !== null;
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes the grid element to its size and to thread drops from the sidebar's document-level drag
++  useEffect(() => {
++    const grid = gridRef.current;
++    if (!enabled || !grid) return;
++    const onDrop = (event: Event) => handleDrop((event as CustomEvent<SplitDrop>).detail);
++    const stop = observeSplitSize(grid);
++    grid.addEventListener(THREAD_SPLIT_DROP_EVENT, onDrop);
++    return () => {
++      stop();
++      grid.removeEventListener(THREAD_SPLIT_DROP_EVENT, onDrop);
++    };
++  }, [enabled]);
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the sidebar, which is outside this tree, which thread's split is on screen
++  useEffect(() => {
++    const shown = mainKey === null ? null : parseScopedThreadKey(mainKey);
++    return shown ? showSplitOf(shown) : undefined;
++  }, [mainKey]);
++  const shownDraft = useRef<{ id: DraftId; key: string } | null>(null);
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- carries the pane over in the split store when the draft shown here moves machine or becomes a thread; the draft store changes its ref on its own
++  useLayoutEffect(() => {
++    const previous = shownDraft.current;
++    shownDraft.current =
++      draftId !== null && mainKey !== null ? { id: draftId, key: mainKey } : null;
++    if (previous === null || mainKey === null || previous.key === mainKey) return;
++    const sent = useComposerDraftStore.getState().getPromotedDraftRedirect(previous.id);
++    const isSameChat =
++      previous.id === draftId || (sent !== null && scopedThreadKey(sent) === mainKey);
++    const from = parseScopedThreadKey(previous.key);
++    const to = parseScopedThreadKey(mainKey);
++    if (isSameChat && from && to) renameInSplit(from, to);
++  }, [draftId, mainKey]);
++  const closeMain = () => {
++    const next = layout?.peers[0];
++    if (!main || !next) return;
++    closeSplit(main);
++    open(next);
++  };
++  const paneElement = (ref: ScopedThreadRef) =>
++    gridRef.current?.querySelector<HTMLElement>(
++      `[data-split-pane="${CSS.escape(scopedThreadKey(ref))}"]`,
++    );
++  const focusPane = (ref: ScopedThreadRef) =>
++    paneElement(ref)
++      ?.querySelector<HTMLElement>(
++        `${COMPOSER}, [data-split-draft]`,
++      )
++      ?.focus();
++  const runShortcut = (shortcut: SplitShortcut) => {
++    if (!main) return;
++    const focusedKey =
++      document.activeElement?.closest<HTMLElement>("[data-split-pane]")?.dataset.splitPane;
++    const current = panes.find((pane) => scopedThreadKey(pane.ref) === focusedKey)?.ref ?? main;
++    const isMain = scopedThreadKey(current) === mainKey;
++    if (shortcut.kind === "zoom") {
++      if (!isMain) open(current);
++      setZoomed(!isZoomed);
++    } else if (shortcut.kind === "close") {
++      if (isMain) return closeMain();
++      focusPane(main);
++      closeSplit(current);
++    } else {
++      const neighbour = splitNeighbour(panes, current, shortcut.direction);
++      if (!neighbour) return;
++      if (shortcut.kind === "focus") focusPane(neighbour.ref);
++      else swapInSplit(main, current, neighbour.ref);
++    }
++  };
++  useSplitShortcuts(!use(HiddenThreadContext) && (isSplit || isZoomed), runShortcut);
++  // In a fixed order, so trading places moves no element: a moved one loses its focus and scroll.
++  const idlePanes = panes
++    .filter((pane) => pane !== mainPane)
++    .sort((a, b) => scopedThreadKey(a.ref).localeCompare(scopedThreadKey(b.ref)));
++  return (
++    <div
++      ref={gridRef}
++      data-thread-split-main={mainKey ?? undefined}
++      className="relative flex min-h-0 min-w-0 flex-1"
++      style={main ? lineVariables(lines) : undefined}
++    >
++      {/* The same elements with and without a split, so opening one never remounts this chat. */}
++      <div
++        data-split-pane={mainKey ?? undefined}
++        className={cn(
++          "flex min-h-0 min-w-0 flex-col overflow-hidden",
++          mainPane ? "absolute" : "relative flex-1",
++          mainPane && paneBorder(mainPane),
++        )}
++        style={mainPane ? { ...paneStyle(mainPane), ...(isSplit && PANE_CONTAINER) } : undefined}
++      >
++        {main && (isSplit || isZoomed) ? (
++          <SplitPaneHeader threadRef={main} active onClose={closeMain} />
++        ) : null}
++        {children}
++        {isSplit ? <SplitPaneOutline /> : null}
++      </div>
++      {isSplit
++        ? idlePanes.map((pane) => <SplitThread key={scopedThreadKey(pane.ref)} pane={pane} />)
++        : null}
++      {(["column", "row"] as const).flatMap((axis) =>
++        splitLineParts(panes, lines, axis).map((part) => (
++          <SplitDivider
++            key={`${axis}-${part[0]}`}
++            axis={axis}
++            part={part}
++            lines={lines}
++            gridRef={gridRef}
++          />
++        )),
++      )}
++      {main ? <SplitDropPreview /> : null}
++      <SplitPaneHandover activeKey={mainKey} gridRef={gridRef} />
++    </div>
++  );
++}
++
++function SplitThread({ pane }: { pane: SplitPane }) {
++  const { ref } = pane;
++  const { title, unavailable, isDraft } = usePaneThread(ref);
++  const activate = useActivateSplitPane(ref);
++  return (
++    <section
++      data-side-chat-pane
++      data-split-idle
++      data-split-pane={scopedThreadKey(ref)}
++      aria-label={title}
++      className={cn(
++        "absolute flex min-h-0 min-w-0 flex-col overflow-hidden",
++        STILL,
++        paneBorder(pane),
++      )}
++      style={paneStyle(pane)}
++      onFocus={(event) => {
++        if (event.target.closest(COMPOSER)) activate();
++      }}
++      onClick={(event) => {
++        if (!unavailable && isPlainClick(event)) activate();
++      }}
++    >
++      <SplitPaneHeader threadRef={ref} onClose={() => closeSplit(ref)} />
++      {unavailable ? null : isDraft ? (
++        <SplitDraft threadRef={ref} />
++      ) : (
++        <EmbeddedThread threadRef={ref} />
++      )}
++    </section>
++  );
++}
++
++/** Drags one part of the line between panes. Holding Shift moves the whole line. */
++function SplitDivider({
++  axis,
++  part,
++  lines,
++  gridRef,
++}: {
++  axis: SplitAxis;
++  part: readonly number[];
++  lines: SplitLines;
++  gridRef: RefObject<HTMLDivElement | null>;
++}) {
++  const gt = useGT();
++  const isColumn = axis === "column";
++  const [index = 0] = part;
++  const share = lines[axis][index === 0 ? 0 : 1];
++  const other = part.length === 1 ? lines[axis][index === 0 ? 1 : 0] : null;
++  const along = extent(isColumn ? "row" : "column", 0, index, part.length);
++  const boxOf = () => {
++    const box = gridRef.current?.getBoundingClientRect();
++    return isColumn
++      ? { start: box?.left ?? 0, size: box?.width ?? 0 }
++      : { start: box?.top ?? 0, size: box?.height ?? 0 };
++  };
++  const limit = (next: number) => {
++    const { size } = boxOf();
++    const least = size > 0 ? Math.min(50, (MIN_PANE[axis] / size) * 100) : 50;
++    return Math.min(100 - least, Math.max(least, next));
++  };
++  const movedBy = (event: { clientX: number; clientY: number; shiftKey: boolean }) => {
++    const { start, size } = boxOf();
++    if (size === 0) return lines;
++    const next = limit((((isColumn ? event.clientX : event.clientY) - start) / size) * 100);
++    if (event.shiftKey) return moveSplitLine(lines, axis, [0, 1], next);
++    const isNear = other !== null && Math.abs(next - other) < SNAP;
++    return moveSplitLine(lines, axis, part, isNear ? other : next);
++  };
++  // Chats lay out again on every step, so a drag moves only the CSS variables until it ends.
++  const preview = (next: SplitLines) => {
++    for (const [name, value] of Object.entries(lineVariables(next))) {
++      gridRef.current?.style.setProperty(name, String(value));
++    }
++  };
++  const commit = (next: SplitLines) => {
++    preview(next);
++    setSplitLines(next);
++  };
++  return (
++    <div
++      role="separator"
++      tabIndex={0}
++      data-split-divider={axis}
++      data-split-divider-part={part.join("")}
++      aria-label={gt`Resize panes`}
++      aria-orientation={isColumn ? "vertical" : "horizontal"}
++      aria-valuemin={0}
++      aria-valuemax={100}
++      aria-valuenow={Math.round(share)}
++      className={cn(
++        "absolute z-30 touch-none outline-none after:absolute after:bg-transparent hover:after:bg-primary/50 focus-visible:after:bg-primary active:after:bg-primary",
++        isColumn
++          ? "-ml-1 w-2 cursor-col-resize after:inset-y-0 after:left-[3px] after:w-0.5"
++          : "-mt-1 h-2 cursor-row-resize after:inset-x-0 after:top-[3px] after:h-0.5",
++      )}
++      style={
++        isColumn
++          ? { left: lineAt(axis, index), top: along.offset, height: along.size }
++          : { top: lineAt(axis, index), left: along.offset, width: along.size }
++      }
++      onPointerDown={(event) => {
++        if (event.button !== 0) return;
++        event.preventDefault();
++        event.currentTarget.focus({ preventScroll: true });
++        event.currentTarget.setPointerCapture(event.pointerId);
++      }}
++      onPointerMove={(event) => {
++        if (event.currentTarget.hasPointerCapture(event.pointerId)) preview(movedBy(event));
++      }}
++      onPointerUp={(event) => {
++        if (event.currentTarget.hasPointerCapture(event.pointerId)) commit(movedBy(event));
++      }}
++      onPointerCancel={() => preview(lines)}
++      onDoubleClick={() => commit(moveSplitLine(lines, axis, part, 50))}
++      onKeyDown={(event) => {
++        const [less, more] = isColumn ? ["ArrowLeft", "ArrowRight"] : ["ArrowUp", "ArrowDown"];
++        const step = event.key === less ? -2 : event.key === more ? 2 : 0;
++        if (step === 0) return;
++        event.preventDefault();
++        event.stopPropagation();
++        commit(moveSplitLine(lines, axis, event.shiftKey ? [0, 1] : part, limit(share + step)));
++      }}
++    />
++  );
++}
++
++/** Marks the area the dragged thread will take. */
++function SplitDropPreview() {
++  const gt = useGT();
++  const drop = useSplitDrop();
++  const savedLines = useSplitLines();
++  if (drop === null) return null;
++  const label = {
++    open: gt`Open in split view`,
++    replace: gt`Replace this thread`,
++    move: gt`Move here`,
++    swap: gt`Swap places`,
++  }[drop.kind];
++  return (
++    <div
++      role="status"
++      data-split-drop={drop.kind}
++      className="pointer-events-none absolute z-40 flex p-2"
++      style={{ ...lineVariables(splitLinesFor(drop.panes, savedLines)), ...paneStyle(drop.pane) }}
++    >
++      <div className="flex flex-1 items-center justify-center rounded-2xl border-2 border-dashed border-primary/60 bg-primary/10">
++        <span className="rounded-full border border-primary/25 bg-background/95 px-4 py-2 text-sm font-medium shadow-lg">
++          {label}
++        </span>
++      </div>
++    </div>
++  );
++}
++
++/** Outlines the active pane: the header, thread details, terminal and right panel are its own. */
++function SplitPaneOutline() {
++  return (
++    <div
++      aria-hidden
++      data-split-pane-outline
++      className="pointer-events-none absolute inset-0 z-20 ring-2 ring-primary ring-inset"
++    />
++  );
++}
++
++/** A thread not sent yet: writing it needs the full chat, which only the active pane has. */
++function SplitDraft({ threadRef }: { threadRef: ScopedThreadRef }) {
++  const gt = useGT();
++  const activate = useActivateSplitPane(threadRef);
++  const prompt = useComposerDraftStore((store) => {
++    const draftId = store.getDraftIdByRef(threadRef);
++    return draftId === null ? "" : (store.getComposerDraft(draftId)?.prompt ?? "").trim();
++  });
++  return (
++    <button
++      type="button"
++      data-split-draft
++      onClick={() => activate()}
++      className="flex min-h-0 flex-1 cursor-pointer flex-col items-center justify-center gap-2 p-6 text-center text-sm outline-none hover:bg-accent/40"
++    >
++      {prompt ? (
++        <span className="line-clamp-4 max-w-prose text-foreground" dir={textDirection(prompt)}>
++          {prompt}
++        </span>
++      ) : null}
++      <span className="text-muted-foreground">{gt`Click to write this thread`}</span>
++    </button>
++  );
++}
++
++function usePaneThread(threadRef: ScopedThreadRef) {
++  const gt = useGT();
++  const shell = useQuietThreadShell(threadRef);
++  const draft = useComposerDraftStore((store) => store.getDraftSessionByRef(threadRef));
++  const hidden = useHiddenThreadKeys().has(threadKey(threadRef));
++  // A dropped connection keeps the pane, which shows what it has and catches up.
++  const unreachable = useAtomValue(environmentUnreachableAtom(threadRef.environmentId));
++  const isListLoaded = isThreadRouteSnapshotAuthoritative(
++    useEnvironmentShellStatus(threadRef.environmentId),
++  );
++  const isDraft = shell === null && draft !== null;
++  const projectId = shell?.projectId ?? draft?.projectId;
++  const project = useProject(
++    projectId === undefined ? null : scopeProjectRef(threadRef.environmentId, projectId),
++  );
++  const unavailable =
++    hidden || unreachable || shell?.archivedAt != null || shell?.deletedAt != null;
++  const missingTitle = isListLoaded ? gt`Thread unavailable` : gt`Loading the thread…`;
++  return {
++    unavailable,
++    isDraft,
++    projectTitle: unavailable ? null : (project?.title ?? null),
++    title: unavailable
++      ? gt`Thread unavailable`
++      : shell
++        ? shell.title || gt`Untitled thread`
++        : isDraft
++          ? gt`New thread`
++          : missingTitle,
++  };
++}
++
++/** Names a pane's thread. The active pane's terminal and panel controls are in the chat header. */
++export function SplitPaneHeader({
++  threadRef,
++  active = false,
++  onActivate,
++  onClose,
++}: {
++  threadRef: ScopedThreadRef;
++  active?: boolean;
++  onActivate?: () => void;
++  onClose: () => void;
++}) {
++  const gt = useGT();
++  const activate = useActivateSplitPane(threadRef);
++  const { title, projectTitle, unavailable, isDraft } = usePaneThread(threadRef);
++  const isZoomed = useIsZoomed() && active;
++  const name = (
++    <>
++      {projectTitle ? (
++        <span className="max-w-2/5 shrink-0 truncate opacity-70" dir={textDirection(projectTitle)}>
++          {projectTitle}
++        </span>
++      ) : null}
++      <span
++        className={cn("truncate", active ? "font-semibold" : "font-medium")}
++        dir={textDirection(title)}
++      >
++        {title}
++      </span>
++    </>
++  );
++  const inPicker = onActivate !== undefined;
++  const toggleZoom = () => {
++    if (!active) activate();
++    setZoomed(!isZoomed);
++  };
++  const zoomLabel = isZoomed ? gt`Back to split view` : gt`Zoom pane`;
++  const nameClass = cn(
++    "flex h-full min-w-0 flex-1 items-center gap-2 text-left text-xs",
++    !inPicker && "cursor-grab touch-none select-none",
++  );
++  const startDrag = inPicker
++    ? undefined
++    : (event: { nativeEvent: PointerEvent }) =>
++        startSplitPaneDrag(event.nativeEvent, threadRef, title);
++  return (
++    <div
++      data-split-pane-header={active ? "active" : "idle"}
++      // The first click of the two can make the pane active, which replaces the pressed element.
++      onClick={(event) => {
++        const isControl =
++          event.target instanceof Element && event.target.closest("[data-split-control]") !== null;
++        if (event.detail === 2 && !inPicker && !unavailable && !isControl) toggleZoom();
++      }}
++      className={cn(
++        "flex h-8 shrink-0 items-center gap-1 border-b pr-1.5 pl-3",
++        active
++          ? "border-primary/40 bg-primary/15"
++          : "border-border/60 text-muted-foreground",
++      )}
++    >
++      {active || unavailable ? (
++        <div className={nameClass} onPointerDown={startDrag}>
++          {name}
++        </div>
++      ) : (
++        <button
++          type="button"
++          className={cn(nameClass, "hover:text-foreground")}
++          onPointerDown={startDrag}
++          onClick={() => {
++            onActivate?.();
++            activate();
++          }}
++        >
++          {name}
++        </button>
++      )}
++      {active || unavailable || isDraft ? null : (
++        <span data-split-control className="flex items-center gap-1">
++          <SharedTooltipTrigger
++            label={gt`Open terminal`}
++            side="bottom"
++            render={
++              <Button
++                variant="ghost-muted"
++                size="icon-xs"
++                aria-label={gt`Open terminal`}
++                onClick={() => {
++                  onActivate?.();
++                  activate({ kind: "surface", surface: "terminal" });
++                }}
++              >
++                <PanelBottomIcon />
++              </Button>
++            }
++          />
++          <SharedTooltipTrigger
++            label={gt`Open right panel`}
++            side="bottom"
++            render={
++              <Button
++                variant="ghost-muted"
++                size="icon-xs"
++                aria-label={gt`Open right panel`}
++                onClick={() => {
++                  onActivate?.();
++                  activate({ kind: "surface", surface: "panel" });
++                }}
++              >
++                <PanelRightIcon />
++              </Button>
++            }
++          />
++        </span>
++      )}
++      <span data-split-control className="flex items-center gap-1">
++        {inPicker || unavailable ? null : (
++          <SharedTooltipTrigger
++            label={`${zoomLabel} (${splitShortcutLabel("zoom")})`}
++            side="bottom"
++            render={
++              <Button
++                variant="ghost-muted"
++                size="icon-xs"
++                aria-label={zoomLabel}
++                onClick={toggleZoom}
++              >
++                {isZoomed ? <Minimize2Icon /> : <Maximize2Icon />}
++              </Button>
++            }
++          />
++        )}
++        <SharedTooltipTrigger
++          label={`${gt`Close`} (${splitShortcutLabel("close")})`}
++          side="bottom"
++          render={
++            <Button variant="ghost-muted" size="icon-xs" aria-label={gt`Close`} onClick={onClose}>
++              <XIcon />
++            </Button>
++          }
++        />
++      </span>
++    </div>
++  );
++}
+diff --git a/apps/web/src/components/chat/splitPaneDrag.ts b/apps/web/src/components/chat/splitPaneDrag.ts
+new file mode 100644
+--- /dev/null
++++ b/apps/web/src/components/chat/splitPaneDrag.ts
+@@ -0,0 +1,31 @@
++import type { ScopedThreadRef } from "@t3tools/contracts/environment";
++
++import { SidebarPointerSensor } from "../Sidebar.pointer";
++import {
++  dropThreadContext,
++  endThreadContextDrag,
++  moveThreadContextDrag,
++} from "./threadContextDrag";
++
++/** Drags a pane by its header to another place in the split. */
++export function startSplitPaneDrag(event: PointerEvent, thread: ScopedThreadRef, title: string) {
++  if (!event.isPrimary || event.button !== 0) return;
++  const dragged = [{ ...thread, title, movesPane: true }];
++  return new SidebarPointerSensor({
++    event,
++    active: `${thread.environmentId}:${thread.threadId}`,
++    options: {
++      distance: 6,
++      touchNone: true,
++      onAttach: () => {},
++      onFinish: endThreadContextDrag,
++      onDrop: (point) => dropThreadContext(point, dragged),
++    },
++    onStart: () => {},
++    onMove: (point) => moveThreadContextDrag(point, { title, count: 1 }, dragged),
++    onPending: () => {},
++    onAbort: () => {},
++    onCancel: () => {},
++    onEnd: () => {},
++  });
++}
+diff --git a/apps/web/src/components/chat/splitShortcuts.ts b/apps/web/src/components/chat/splitShortcuts.ts
+new file mode 100644
+--- /dev/null
++++ b/apps/web/src/components/chat/splitShortcuts.ts
+@@ -0,0 +1,63 @@
++import type { SplitEdge } from "../../threadSplit";
++import { isMacPlatform } from "@t3tools/shared/keybindings";
++import { useEffect, useEffectEvent } from "react";
++
++import { isCommandPaletteOpen } from "../../commandPaletteBus";
++import { resolveShortcutCommand } from "../../keybindings";
++import { appAtomRegistry } from "../../rpc/atomRegistry";
++import { primaryServerKeybindingsAtom } from "../../state/server";
++
++export type SplitShortcut =
++  | { readonly kind: "focus"; readonly direction: SplitEdge }
++  | { readonly kind: "move"; readonly direction: SplitEdge }
++  | { readonly kind: "close" }
++  | { readonly kind: "zoom" };
++
++const ARROWS: Partial<Record<string, SplitEdge>> = {
++  ArrowLeft: "left",
++  ArrowRight: "right",
++  ArrowUp: "top",
++  ArrowDown: "bottom",
++};
++
++const isMac = () => isMacPlatform(navigator.platform);
++
++// Read from the physical key: with Option held, macOS reports the character it would type.
++function splitShortcutOf(event: KeyboardEvent): SplitShortcut | null {
++  const mod = isMac() ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
++  if (!mod) return null;
++  const direction = ARROWS[event.code];
++  if (event.altKey && direction) return { kind: event.shiftKey ? "move" : "focus", direction };
++  if (event.shiftKey) return null;
++  if (event.altKey && event.code === "KeyZ") return { kind: "zoom" };
++  if (!event.altKey && event.code === "Backslash") return { kind: "close" };
++  return null;
++}
++
++export function splitShortcutLabel(kind: "close" | "zoom") {
++  if (isMac()) return kind === "zoom" ? "⌥⌘Z" : "⌘\\";
++  return kind === "zoom" ? "Ctrl+Alt+Z" : "Ctrl+\\";
++}
++
++/** The split's own shortcuts. A key the user bound to something else in Settings keeps that. */
++export function useSplitShortcuts(enabled: boolean, onShortcut: (shortcut: SplitShortcut) => void) {
++  const handle = useEffectEvent(onShortcut);
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to window key presses while a split is on screen
++  useEffect(() => {
++    if (!enabled) return;
++    const onKeyDown = (event: KeyboardEvent) => {
++      const shortcut = splitShortcutOf(event);
++      if (!shortcut || event.defaultPrevented || event.isComposing) return;
++      if (isCommandPaletteOpen(window)) return;
++      if (event.target instanceof Element && event.target.closest("[data-keybinding-capture]")) {
++        return;
++      }
++      if (resolveShortcutCommand(event, appAtomRegistry.get(primaryServerKeybindingsAtom))) return;
++      event.preventDefault();
++      event.stopImmediatePropagation();
++      if (!event.repeat) handle(shortcut);
++    };
++    window.addEventListener("keydown", onKeyDown, true);
++    return () => window.removeEventListener("keydown", onKeyDown, true);
++  }, [enabled]);
++}
+diff --git a/apps/web/src/components/chat/useSplitPaneActions.ts b/apps/web/src/components/chat/useSplitPaneActions.ts
+new file mode 100644
+--- /dev/null
++++ b/apps/web/src/components/chat/useSplitPaneActions.ts
+@@ -0,0 +1,37 @@
++import { scopedThreadKey } from "@t3tools/client-runtime/environment";
++import type { ScopedThreadRef } from "@t3tools/contracts/environment";
++import { useNavigate } from "@tanstack/react-router";
++import { useEffect, useEffectEvent } from "react";
++
++import { openSplitThread } from "../../splitThreadRoute";
++import {
++  clearPendingSplitPaneAction,
++  requestSplitPaneAction,
++  usePendingSplitPaneAction,
++  type SplitPaneAction,
++} from "../../threadSplitStore";
++
++/** Makes the thread's pane the active one, then runs `action` in its chat. */
++export function useActivateSplitPane(threadRef: ScopedThreadRef) {
++  const navigate = useNavigate();
++  return (action?: SplitPaneAction) => {
++    if (action) requestSplitPaneAction(threadRef, action);
++    void openSplitThread(navigate, threadRef);
++  };
++}
++
++/** Runs what another pane asked for once this chat shows that pane's thread. */
++export function useSplitPaneActionHandler(
++  threadRef: ScopedThreadRef | null,
++  onAction: (action: SplitPaneAction) => void,
++) {
++  const pending = usePendingSplitPaneAction();
++  const run = useEffectEvent(onAction);
++  const threadKey = threadRef === null ? null : scopedThreadKey(threadRef);
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- runs the queued action once the route shows its thread, which only the render after navigation knows
++  useEffect(() => {
++    if (pending === null || pending.threadKey !== threadKey) return;
++    clearPendingSplitPaneAction();
++    run(pending.action);
++  }, [pending, threadKey]);
++}
+diff --git a/apps/web/src/components/sidebar/SidebarSplitGroup.tsx b/apps/web/src/components/sidebar/SidebarSplitGroup.tsx
+new file mode 100644
+--- /dev/null
++++ b/apps/web/src/components/sidebar/SidebarSplitGroup.tsx
+@@ -0,0 +1,193 @@
++import { scopedThreadKey, scopeProjectRef } from "@t3tools/client-runtime/environment";
++import type { ScopedThreadRef } from "@t3tools/contracts/environment";
++import { useNavigate, useRouter } from "@tanstack/react-router";
++import { useGT } from "gt-react";
++import { ChevronDownIcon, ChevronRightIcon, Grid2x2Icon, XIcon } from "lucide-react";
++import { useEffect, useState } from "react";
++
++import { cn } from "../../lib/utils";
++import { useProject, useQuietThreadShell } from "../../state/entities";
++import { useComposerDraftStore } from "../../composerDraftStore";
++import { openLaunchThread, openSplitThread } from "../../splitThreadRoute";
++import { textDirection } from "../../textDirection";
++import {
++  closeSplit,
++  exitSplit,
++  takeLaunchThread,
++  useShownSplitThread,
++  useSplitMembers,
++  useSplitPlace,
++} from "../../threadSplitStore";
++import { useUiStateStore } from "../../uiStateStore";
++import { startSplitPaneDrag } from "../chat/splitPaneDrag";
++import { ProjectFavicon } from "../ProjectFavicon";
++import { resolveThreadLastVisitedAt } from "../Sidebar.logic";
++import { Button } from "../ui/button";
++import { SharedTooltipTrigger } from "../ui/shared-tooltip";
++import { SidebarGroup } from "../ui/sidebar";
++import { resolveSidebarThreadStatus, TopStatusIcon } from "./SidebarThreadRow";
++import { SplitPlaceIcon } from "./SplitPlaceIcon";
++
++/**
++ * The split's threads together above the projects, which still list them. It stays while another
++ * thread is open, as the way back to the split.
++ */
++export function SidebarSplitGroup() {
++  const gt = useGT();
++  const navigate = useNavigate();
++  const members = useSplitMembers();
++  const shown = useShownSplitThread();
++  const openThreadKey = shown ? scopedThreadKey(shown) : null;
++  const [collapsed, setCollapsed] = useState(false);
++  const router = useRouter();
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the app starts on its first page, so the split that was open when it closed is opened once the router runs
++  useEffect(() => {
++    const ref = takeLaunchThread();
++    if (ref) openLaunchThread(router, navigate, ref);
++  }, [navigate, router]);
++  if (members.length === 0) return null;
++  const open = (ref: ScopedThreadRef) => void openSplitThread(navigate, ref);
++  const close = (ref: ScopedThreadRef) => {
++    const key = scopedThreadKey(ref);
++    closeSplit(ref);
++    const next = members.find((member) => scopedThreadKey(member) !== key);
++    if (key === openThreadKey && next) open(next);
++  };
++  const Chevron = collapsed ? ChevronRightIcon : ChevronDownIcon;
++  return (
++    <SidebarGroup data-sidebar-split-group role="group" aria-label={gt`Split view`}>
++      <div className="group/split-header flex h-8 items-center rounded-(--control-radius) pr-1 hover:bg-sidebar-row-hover">
++        <button
++          type="button"
++          aria-expanded={!collapsed}
++          onClick={() => setCollapsed(!collapsed)}
++          className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-(--control-radius) px-(--sidebar-row-content-inset) text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
++        >
++          <Grid2x2Icon aria-hidden className="size-4 shrink-0 text-primary" />
++          <span className="min-w-0 flex-1 truncate text-sm font-medium text-sidebar-foreground/90">
++            {gt`Split view`}
++          </span>
++          <span className="text-xs text-sidebar-muted-foreground tabular-nums">
++            {members.length}
++          </span>
++          <Chevron aria-hidden className="size-3.5 shrink-0 text-sidebar-muted-foreground" />
++        </button>
++        <span className="hidden group-focus-within/split-header:flex group-hover/split-header:flex">
++          <Button
++            variant="ghost-muted"
++            size="icon-xs"
++            aria-label={gt`Exit split view`}
++            onClick={exitSplit}
++          >
++            <XIcon />
++          </Button>
++        </span>
++      </div>
++      {collapsed ? null : (
++        <ul className="flex flex-col">
++          {members.map((ref) => {
++            const key = scopedThreadKey(ref);
++            return (
++              <SplitRow
++                key={key}
++                threadRef={ref}
++                isOpen={key === openThreadKey}
++                onOpen={() => open(ref)}
++                onClose={() => close(ref)}
++              />
++            );
++          })}
++        </ul>
++      )}
++    </SidebarGroup>
++  );
++}
++
++function SplitRow({
++  threadRef,
++  isOpen,
++  onOpen,
++  onClose,
++}: {
++  threadRef: ScopedThreadRef;
++  isOpen: boolean;
++  onOpen: () => void;
++  onClose: () => void;
++}) {
++  const gt = useGT();
++  const key = scopedThreadKey(threadRef);
++  const shell = useQuietThreadShell(threadRef);
++  const draft = useComposerDraftStore((store) => store.getDraftSessionByRef(threadRef));
++  const projectId = shell?.projectId ?? draft?.projectId;
++  const project = useProject(
++    projectId === undefined ? null : scopeProjectRef(threadRef.environmentId, projectId),
++  );
++  const localLastVisitedAt = useUiStateStore((state) => state.threadLastVisitedAtById[key]);
++  const isOnScreen = useSplitPlace(threadRef) !== null;
++  const status = shell
++    ? resolveSidebarThreadStatus(
++        shell,
++        resolveThreadLastVisitedAt(shell.lastVisitedAt, localLastVisitedAt),
++        null,
++        gt,
++      ).topStatus
++    : null;
++  const title = shell?.title || (shell === null && draft ? gt`New thread` : gt`Untitled thread`);
++  return (
++    <li
++      data-split-row={key}
++      data-split-row-label={project ? `${project.title} / ${title}` : title}
++      className={cn(
++        "group/split-row flex h-9 list-none items-center rounded-md pr-1 text-sidebar-foreground hover:bg-sidebar-row-hover",
++        isOpen && "bg-sidebar-row-hover",
++      )}
++    >
++      <SharedTooltipTrigger
++        side="right"
++        label={project ? `${project.title} / ${title}` : title}
++        render={
++          <button
++            type="button"
++            aria-current={isOpen ? "page" : undefined}
++            onClick={onOpen}
++            onPointerDown={(event) => {
++              if (isOnScreen) startSplitPaneDrag(event.nativeEvent, threadRef, title);
++            }}
++            className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-md px-(--sidebar-row-content-inset) text-left outline-none select-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
++          />
++        }
++      >
++        <span className="flex size-4 shrink-0 items-center justify-center">
++          {isOnScreen ? (
++            <SplitPlaceIcon threadRef={threadRef} />
++          ) : (
++            <Grid2x2Icon aria-hidden className="size-3.5 text-sidebar-muted-foreground/60" />
++          )}
++        </span>
++        {project ? <ProjectFavicon project={project} className="size-4 shrink-0" /> : null}
++        <span
++          className={cn("min-w-0 flex-1 truncate text-sm", isOpen && "font-medium")}
++          dir={textDirection(title)}
++        >
++          {title}
++        </span>
++        {status ? (
++          <span
++            className={cn(
++              "inline-flex shrink-0 items-center gap-1 text-xs font-medium",
++              status.className,
++            )}
++          >
++            <TopStatusIcon icon={status.icon} />
++            {status.label}
++          </span>
++        ) : null}
++      </SharedTooltipTrigger>
++      <span className="hidden group-focus-within/split-row:flex group-hover/split-row:flex">
++        <Button variant="ghost-muted" size="icon-xs" aria-label={gt`Close`} onClick={onClose}>
++          <XIcon />
++        </Button>
++      </span>
++    </li>
++  );
++}
+diff --git a/apps/web/src/components/sidebar/SplitPlaceIcon.tsx b/apps/web/src/components/sidebar/SplitPlaceIcon.tsx
+new file mode 100644
+--- /dev/null
++++ b/apps/web/src/components/sidebar/SplitPlaceIcon.tsx
+@@ -0,0 +1,41 @@
++import type { ScopedThreadRef } from "@t3tools/contracts/environment";
++import { useGT } from "gt-react";
++
++import { useSplitPlace } from "../../threadSplitStore";
++
++/** A small map of the split with this thread's pane filled in, while the split is on screen. */
++export function SplitPlaceIcon({ threadRef }: { threadRef: ScopedThreadRef }) {
++  const gt = useGT();
++  const place = useSplitPlace(threadRef);
++  if (place === null) return null;
++  const [column = 0, row = 0, columnSpan = 1, rowSpan = 1] = [...place].map(Number);
++  const size = (span: number) => (span === 2 ? 10 : 4.5);
++  return (
++    <svg
++      role="img"
++      aria-label={gt`Shown in split view`}
++      data-split-place={place}
++      viewBox="0 0 14 14"
++      className="size-3.5 shrink-0 text-primary"
++    >
++      <rect
++        x="0.5"
++        y="0.5"
++        width="13"
++        height="13"
++        rx="3"
++        fill="none"
++        stroke="currentColor"
++        strokeOpacity="0.55"
++      />
++      <rect
++        x={2 + column * 5.5}
++        y={2 + row * 5.5}
++        width={size(columnSpan)}
++        height={size(rowSpan)}
++        rx="1.25"
++        fill="currentColor"
++      />
++    </svg>
++  );
++}
+diff --git a/apps/web/src/splitThreadRoute.ts b/apps/web/src/splitThreadRoute.ts
+new file mode 100644
+--- /dev/null
++++ b/apps/web/src/splitThreadRoute.ts
+@@ -0,0 +1,58 @@
++import type { ScopedThreadRef } from "@t3tools/contracts/environment";
++import type { AnyRouter, useNavigate } from "@tanstack/react-router";
++
++import { useComposerDraftStore } from "./composerDraftStore";
++import { readThreadShell } from "./state/entities";
++import { buildThreadRouteParams } from "./threadRoutes";
++
++/** Opens a split's thread, which is still a draft until its first message is sent. */
++export function openSplitThread(
++  navigate: ReturnType<typeof useNavigate>,
++  ref: ScopedThreadRef,
++  options: { readonly replace?: boolean } = {},
++) {
++  const drafts = useComposerDraftStore.getState();
++  const draftId = readThreadShell(ref) === null ? drafts.getDraftIdByRef(ref) : null;
++  if (draftId !== null && drafts.getDraftSession(draftId)?.promotedTo == null) {
++    return navigate({ to: "/draft/$draftId", params: { draftId }, ...options });
++  }
++  return navigate({
++    to: "/$environmentId/$threadId",
++    params: buildThreadRouteParams(ref),
++    ...options,
++  });
++}
++
++const LAUNCH_MS = 15_000;
++const LAUNCH_REOPENS = 3;
++
++/**
++ * Brings back the split that was open when the app closed. The first page opens an empty draft once
++ * its projects load, which can be after this, so the split is opened again until the user acts.
++ */
++export function openLaunchThread(
++  router: AnyRouter,
++  navigate: ReturnType<typeof useNavigate>,
++  ref: ScopedThreadRef,
++) {
++  const isFirstPage = () => /^\/(draft\/|$)/.test(router.state.location.pathname);
++  if (!isFirstPage()) return;
++  let reopens = 0;
++  const open = () => void openSplitThread(navigate, ref, { replace: true });
++  const unsubscribe = router.subscribe("onResolved", () => {
++    if (!isFirstPage()) return;
++    reopens += 1;
++    if (reopens > LAUNCH_REOPENS) stop();
++    else open();
++  });
++  const stop = () => {
++    unsubscribe();
++    window.clearTimeout(timer);
++    window.removeEventListener("pointerdown", stop, true);
++    window.removeEventListener("keydown", stop, true);
++  };
++  const timer = window.setTimeout(stop, LAUNCH_MS);
++  window.addEventListener("pointerdown", stop, true);
++  window.addEventListener("keydown", stop, true);
++  open();
++}
+diff --git a/apps/web/src/threadSplit.ts b/apps/web/src/threadSplit.ts
+new file mode 100644
+--- /dev/null
++++ b/apps/web/src/threadSplit.ts
+@@ -0,0 +1,322 @@
++import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
++import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
++import { filterSearchableThreads } from "@t3tools/client-runtime/state/thread-search";
++import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
++import type { ScopedThreadRef } from "@t3tools/contracts/environment";
++import * as Atom from "effect/reactivity/Atom";
++
++const MIN_CHAT_WIDTH = 400;
++const MIN_CHAT_HEIGHT = 280;
++/** How near an edge, as a share of the pane, a drop splits the pane instead of replacing it. */
++const EDGE = 0.35;
++
++/**
++ * The thread in each cell of a 2x2 grid: top left, top right, bottom left, bottom right. A thread
++ * in two neighbouring cells spans them. Empty when there is no split.
++ */
++export type SplitCells = readonly ScopedThreadRef[];
++export type SplitEdge = "left" | "right" | "top" | "bottom";
++export type SplitZone = SplitEdge | "replace";
++
++export interface ThreadSplit {
++  readonly capacity: ReturnType<typeof splitCapacity>;
++  readonly cells: SplitCells;
++}
++
++export interface SplitPane {
++  readonly ref: ScopedThreadRef;
++  readonly column: number;
++  readonly row: number;
++  readonly columnSpan: number;
++  readonly rowSpan: number;
++}
++
++export const splitCellsAtom = Atom.make<SplitCells>([]).pipe(Atom.keepAlive);
++
++export function splitCapacity(width: number, height: number) {
++  return {
++    columns: width >= 2 * MIN_CHAT_WIDTH ? 2 : 1,
++    rows: width >= MIN_CHAT_WIDTH && height >= 2 * MIN_CHAT_HEIGHT ? 2 : 1,
++  };
++}
++
++const same = (a: ScopedThreadRef, b: ScopedThreadRef) => scopedThreadKey(a) === scopedThreadKey(b);
++
++const indexesOf = (cells: SplitCells, ref: ScopedThreadRef) =>
++  cells.flatMap((cell, index) => (same(cell, ref) ? [index] : []));
++
++/** Each thread once, in pane order. */
++export const splitMembers = (cells: SplitCells): readonly ScopedThreadRef[] =>
++  cells.filter((cell, index) => cells.findIndex((other) => same(cell, other)) === index);
++
++/** Whether the cells show at least two threads and every one fills a rectangle. */
++export function areSplitCells(cells: SplitCells): boolean {
++  const members = splitMembers(cells);
++  return (
++    cells.length === 4 &&
++    members.length > 1 &&
++    members.every((ref) => {
++      const [first = 0, second, ...rest] = indexesOf(cells, ref);
++      // Cells 0 and 3, and 1 and 2, only touch at a corner.
++      return rest.length === 0 && (second === undefined || first + second !== 3);
++    })
++  );
++}
++
++function paneAt(ref: ScopedThreadRef, indexes: readonly number[]): SplitPane {
++  const columns = new Set(indexes.map((index) => index % 2));
++  const rows = new Set(indexes.map((index) => Math.floor(index / 2)));
++  return {
++    ref,
++    column: Math.min(...columns),
++    row: Math.min(...rows),
++    columnSpan: columns.size,
++    rowSpan: rows.size,
++  };
++}
++
++const EDGE_CELLS: Record<SplitEdge, readonly number[]> = {
++  left: [0, 2],
++  right: [1, 3],
++  top: [0, 1],
++  bottom: [2, 3],
++};
++
++/**
++ * The open thread is always shown. Opening another member moves the focus without moving a pane,
++ * and an unrelated thread is shown alone and leaves the split for the return trip.
++ */
++export function splitLayout(split: ThreadSplit, main: ScopedThreadRef) {
++  const members = splitMembers(split.cells);
++  const isMember = members.some((ref) => same(ref, main));
++  const peers = isMember ? members.filter((ref) => !same(ref, main)) : [];
++  const { columns, rows } = split.capacity;
++  const visible = peers.slice(0, columns * rows - 1);
++  const shown = members.filter((ref) => same(ref, main) || visible.includes(ref));
++  // Two chats that fit one way only take that way until there is room again.
++  const halves =
++    columns === 2 ? [EDGE_CELLS.left, EDGE_CELLS.right] : [EDGE_CELLS.top, EDGE_CELLS.bottom];
++  const panes =
++    visible.length === 0
++      ? [paneAt(main, [0, 1, 2, 3])]
++      : columns === 2 && rows === 2
++        ? shown.map((ref) => paneAt(ref, indexesOf(split.cells, ref)))
++        : shown.map((ref, index) => paneAt(ref, halves[index] ?? []));
++  return { peers, visible, panes, canAdd: peers.length + 1 < columns * rows };
++}
++
++function edgesOf(split: ThreadSplit, main: ScopedThreadRef, pane: SplitPane): SplitEdge[] {
++  if (!splitLayout(split, main).canAdd) return [];
++  const { columns, rows } = split.capacity;
++  const edges: SplitEdge[] = [];
++  if (columns === 2 && pane.columnSpan === 2) edges.push("left", "right");
++  if (rows === 2 && pane.rowSpan === 2) edges.push("top", "bottom");
++  return edges;
++}
++
++/**
++ * The split a drop lands in. A thread that is already shown leaves its pane first, so it can move
++ * to an edge its own pane was taking the room of.
++ */
++function dropBase(
++  split: ThreadSplit,
++  main: ScopedThreadRef,
++  other: ScopedThreadRef,
++  target: ScopedThreadRef,
++) {
++  const { peers } = splitLayout(split, main);
++  const isMove = [main, ...peers].some((ref) => same(ref, other));
++  return isMove
++    ? {
++        isMove,
++        split: { ...split, cells: removeFromSplit(split.cells, other) },
++        main: same(main, other) ? target : main,
++      }
++    : { isMove, split, main };
++}
++
++/** What dropping `other` at `x`, `y` does, both from 0 to 1 across the pane of `target`. */
++export function splitZoneAt(
++  split: ThreadSplit,
++  main: ScopedThreadRef,
++  other: ScopedThreadRef,
++  target: ScopedThreadRef,
++  x: number,
++  y: number,
++): SplitZone {
++  const base = dropBase(split, main, other, target);
++  const pane = splitLayout(base.split, base.main).panes.find((entry) => same(entry.ref, target));
++  if (!pane) return "replace";
++  const distance = { left: x, right: 1 - x, top: y, bottom: 1 - y };
++  const [nearest] = edgesOf(base.split, base.main, pane).sort((a, b) => distance[a] - distance[b]);
++  return nearest !== undefined && distance[nearest] < EDGE ? nearest : "replace";
++}
++
++/**
++ * Puts `other` in the pane of `target`, or on one edge of it. A thread that is already in the
++ * split moves to the edge, or trades places with the target, so no thread is shown twice.
++ */
++export function placeInSplit(
++  split: ThreadSplit,
++  main: ScopedThreadRef,
++  other: ScopedThreadRef,
++  target: ScopedThreadRef,
++  zone: SplitZone,
++): SplitCells {
++  if (same(other, target)) return split.cells;
++  const base = dropBase(split, main, other, target);
++  if (zone === "replace") {
++    if (splitLayout(split, main).peers.length === 0) return split.cells;
++    return split.cells.map((cell) =>
++      same(cell, target) ? other : base.isMove && same(cell, other) ? target : cell,
++    );
++  }
++  const { panes, peers } = splitLayout(base.split, base.main);
++  const pane = panes.find((entry) => same(entry.ref, target));
++  if (!pane || !edgesOf(base.split, base.main, pane).includes(zone)) return split.cells;
++  const cells = peers.length > 0 ? base.split.cells : [base.main, base.main, base.main, base.main];
++  return cells.map((cell, index) =>
++    same(cell, target) && EDGE_CELLS[zone].includes(index) ? other : cell,
++  );
++}
++
++/** Adds `other` without a chosen place: to the right first, then below the last pane with room. */
++export function addToSplit(
++  split: ThreadSplit,
++  main: ScopedThreadRef,
++  other: ScopedThreadRef,
++): SplitCells {
++  const { panes, peers } = splitLayout(split, main);
++  if ([main, ...peers].some((ref) => same(ref, other))) return split.cells;
++  for (const pane of [...panes].reverse()) {
++    const edges = edgesOf(split, main, pane);
++    const edge = (["right", "bottom"] as const).find((candidate) => edges.includes(candidate));
++    if (edge) return placeInSplit(split, main, other, pane.ref, edge);
++  }
++  return split.cells;
++}
++
++/** A neighbour that stays a rectangle grows into the closed pane. */
++export function removeFromSplit(cells: SplitCells, ref: ScopedThreadRef): SplitCells {
++  const removed = indexesOf(cells, ref);
++  if (removed.length === 0) return cells;
++  for (const beside of [false, true]) {
++    const filled = cells.map((cell, index) => {
++      if (!removed.includes(index)) return cell;
++      const neighbour = beside ? index + 1 - 2 * (index % 2) : (index + 2) % 4;
++      return cells[neighbour] ?? cell;
++    });
++    if (areSplitCells(filled) && indexesOf(filled, ref).length === 0) return filled;
++  }
++  return [];
++}
++
++/** The pane next to `ref` on that side, the one level with it when there are two. */
++export function splitNeighbour(
++  panes: readonly SplitPane[],
++  ref: ScopedThreadRef,
++  side: SplitEdge,
++): SplitPane | null {
++  const from = panes.find((pane) => same(pane.ref, ref));
++  if (!from) return null;
++  const isRow = side === "left" || side === "right";
++  const isForward = side === "right" || side === "bottom";
++  const reach = (pane: SplitPane) =>
++    isRow ? ([pane.column, pane.columnSpan] as const) : ([pane.row, pane.rowSpan] as const);
++  const across = (pane: SplitPane) =>
++    isRow ? ([pane.row, pane.rowSpan] as const) : ([pane.column, pane.columnSpan] as const);
++  const [start, span] = reach(from);
++  const [level, width] = across(from);
++  const beside = panes.filter((pane) => {
++    const [otherStart, otherSpan] = reach(pane);
++    const [otherLevel, otherWidth] = across(pane);
++    const touches = isForward ? otherStart === start + span : otherStart + otherSpan === start;
++    return touches && otherLevel < level + width && level < otherLevel + otherWidth;
++  });
++  return beside.find((pane) => across(pane)[0] === level) ?? beside[0] ?? null;
++}
++
++/** Shows a pair side by side or one above the other. */
++export function arrangePair(cells: SplitCells, stacked: boolean): SplitCells {
++  const [first, second, ...rest] = splitMembers(cells);
++  if (!first || !second || rest.length > 0) return cells;
++  return stacked ? [first, first, second, second] : [first, second, first, second];
++}
++
++/**
++ * Where the lines between panes are, in percent of the split: the vertical line in the top and
++ * bottom row, and the horizontal line in the left and right column.
++ */
++export interface SplitLines {
++  readonly column: readonly [number, number];
++  readonly row: readonly [number, number];
++}
++export type SplitAxis = keyof SplitLines;
++
++export const EVEN_SPLIT_LINES: SplitLines = { column: [50, 50], row: [50, 50] };
++
++const isBent = ([first, second]: readonly [number, number]) => first !== second;
++
++function straightAxes(panes: readonly SplitPane[]) {
++  return {
++    column: panes.some((pane) => pane.columnSpan === 1 && pane.rowSpan === 2),
++    row: panes.some((pane) => pane.rowSpan === 1 && pane.columnSpan === 2),
++  };
++}
++
++/**
++ * The saved lines as these panes can show them. A line beside a pane that spans it is straight,
++ * and of four panes only one line can bend: with both bent, panes would overlap.
++ */
++export function splitLinesFor(panes: readonly SplitPane[], saved: SplitLines): SplitLines {
++  const straight = straightAxes(panes);
++  const one = ([first]: readonly [number, number]) => [first, first] as const;
++  const column = straight.column ? one(saved.column) : saved.column;
++  const isOverlap = panes.length === 4 && isBent(column) && isBent(saved.row);
++  return { column, row: straight.row || isOverlap ? one(saved.row) : saved.row };
++}
++
++/** The parts of a line that move on their own, each as the rows or columns it runs through. */
++export function splitLineParts(
++  panes: readonly SplitPane[],
++  lines: SplitLines,
++  axis: SplitAxis,
++): readonly (readonly number[])[] {
++  const isColumn = axis === "column";
++  const through = [0, 1].filter((index) =>
++    panes.some((pane) =>
++      isColumn
++        ? pane.column === 1 && pane.row <= index && index < pane.row + pane.rowSpan
++        : pane.row === 1 && pane.column <= index && index < pane.column + pane.columnSpan,
++    ),
++  );
++  if (through.length < 2) return through.length === 0 ? [] : [through];
++  const isWhole = straightAxes(panes)[axis] || isBent(lines[isColumn ? "row" : "column"]);
++  return isWhole ? [through] : through.map((index) => [index]);
++}
++
++export function moveSplitLine(
++  lines: SplitLines,
++  axis: SplitAxis,
++  part: readonly number[],
++  share: number,
++): SplitLines {
++  const [first, second] = lines[axis];
++  return {
++    ...lines,
++    [axis]: [part.includes(0) ? share : first, part.includes(1) ? share : second],
++  };
++}
++
++export function splitCandidates(
++  threads: readonly EnvironmentThreadShell[],
++  connected: readonly EnvironmentId[],
++  excluded: readonly ScopedThreadRef[],
++) {
++  const omit = new Set(excluded.map(scopedThreadKey));
++  return filterSearchableThreads(threads).filter(
++    (thread) =>
++      connected.includes(thread.environmentId) &&
++      !omit.has(scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id))),
++  );
++}
+diff --git a/apps/web/src/threadSplitStore.ts b/apps/web/src/threadSplitStore.ts
+new file mode 100644
+--- /dev/null
++++ b/apps/web/src/threadSplitStore.ts
+@@ -0,0 +1,371 @@
++import { useAtomValue } from "@effect/atom-react";
++import { parseScopedThreadKey, scopedThreadKey } from "@t3tools/client-runtime/environment";
++import { filterSearchableThreads } from "@t3tools/client-runtime/state/thread-search";
++import {
++  addToSplit,
++  areSplitCells,
++  arrangePair,
++  EVEN_SPLIT_LINES,
++  placeInSplit,
++  removeFromSplit,
++  splitCapacity,
++  splitCellsAtom,
++  splitLayout,
++  splitMembers,
++  splitZoneAt,
++  type SplitCells,
++  type SplitLines,
++  type SplitPane,
++} from "./threadSplit";
++import type { ScopedThreadRef } from "@t3tools/contracts/environment";
++import * as Atom from "effect/reactivity/Atom";
++
++import type { ToolCallDiffTarget } from "./diffPanelStore";
++import { appAtomRegistry } from "./rpc/atomRegistry";
++import { readThreadShell } from "./state/entities";
++import { readEnvironment } from "./state/environments";
++import { isThreadPoppedOut } from "./threadPopoutStore";
++
++const STORAGE_KEY = "t3code:thread-split:v1";
++const SHOWN_STORAGE_KEY = "t3code:thread-split-shown:v1";
++const SIZES_STORAGE_KEY = "t3code:thread-split-sizes:v1";
++
++export type SplitSurface = "terminal" | "panel" | "details" | "diff";
++
++/**
++ * The terminal drawer, right panel and details exist once, for the active pane. Another pane
++ * becomes the active one first, then its chat runs the action.
++ */
++export type SplitPaneAction =
++  | { readonly kind: "surface"; readonly surface: SplitSurface }
++  | { readonly kind: "tool-diff"; readonly target: ToolCallDiffTarget }
++  | { readonly kind: "shell-command"; readonly command: string };
++
++export interface SplitDrop {
++  readonly kind: "open" | "replace" | "move" | "swap";
++  /** The split after the drop, and where the dropped thread is in it. */
++  readonly cells: SplitCells;
++  readonly pane: SplitPane;
++  readonly panes: readonly SplitPane[];
++  /** The dropped thread, when it takes over from the open one. */
++  readonly opens: ScopedThreadRef | null;
++}
++
++export const splitCapacityAtom = Atom.make(splitCapacity(0, 0)).pipe(Atom.keepAlive);
++const splitLinesAtom = Atom.make(EVEN_SPLIT_LINES).pipe(Atom.keepAlive);
++const splitDropAtom = Atom.make<SplitDrop | null>(null).pipe(Atom.keepAlive);
++const pendingActionAtom = Atom.make<{
++  readonly threadKey: string;
++  readonly action: SplitPaneAction;
++} | null>(null).pipe(Atom.keepAlive);
++const zoomedAtom = Atom.make(false).pipe(Atom.keepAlive);
++const roomySplitAtom = Atom.make((get) => ({
++  capacity: get(splitCapacityAtom),
++  cells: get(splitCellsAtom),
++}));
++// Zoom is a split with room for one pane: the open thread fills it and the rest wait.
++const threadSplitAtom = Atom.make((get) =>
++  get(zoomedAtom)
++    ? { capacity: splitCapacity(0, 0), cells: get(splitCellsAtom) }
++    : get(roomySplitAtom),
++);
++
++const shownMainAtom = Atom.make<ScopedThreadRef | null>(null).pipe(Atom.keepAlive);
++// A string, so a sidebar row renders again only when its own place changes.
++const splitPlaceAtom = Atom.family((threadKey: string) =>
++  Atom.make((get) => {
++    const main = get(shownMainAtom);
++    if (main === null) return null;
++    const { panes } = splitLayout(get(threadSplitAtom), main);
++    const pane = panes.find((entry) => scopedThreadKey(entry.ref) === threadKey);
++    if (!pane || panes.length < 2) return null;
++    return `${pane.column}${pane.row}${pane.columnSpan}${pane.rowSpan}`;
++  }),
++);
++
++const readSplit = () => appAtomRegistry.get(threadSplitAtom);
++
++function restoreCells() {
++  try {
++    const saved: unknown = JSON.parse(window.localStorage.getItem(STORAGE_KEY) ?? "null");
++    if (!Array.isArray(saved)) return;
++    const cells = saved.flatMap((key) =>
++      typeof key === "string" ? (parseScopedThreadKey(key) ?? []) : [],
++    );
++    if (areSplitCells(cells)) appAtomRegistry.set(splitCellsAtom, cells);
++  } catch {
++    // Unreadable storage starts without a split.
++  }
++}
++restoreCells();
++
++/** The split's thread that was on screen when the app closed. */
++let launchThread: ScopedThreadRef | null = null;
++try {
++  const shown = parseScopedThreadKey(window.localStorage.getItem(SHOWN_STORAGE_KEY) ?? "");
++  const cells = appAtomRegistry.get(splitCellsAtom).map(scopedThreadKey);
++  if (shown && cells.includes(scopedThreadKey(shown))) launchThread = shown;
++} catch {
++  // Unreadable storage starts on T3 Code's first page.
++}
++
++/** Answers once, so only the start of the app brings the split back. */
++export function takeLaunchThread() {
++  const taken = launchThread;
++  launchThread = null;
++  return taken;
++}
++
++function saveShownThread(main: ScopedThreadRef | null) {
++  try {
++    if (main) window.localStorage.setItem(SHOWN_STORAGE_KEY, scopedThreadKey(main));
++    else window.localStorage.removeItem(SHOWN_STORAGE_KEY);
++  } catch {
++    // The next start opens T3 Code's first page.
++  }
++}
++
++function restoreLines() {
++  try {
++    const saved: unknown = JSON.parse(window.localStorage.getItem(SIZES_STORAGE_KEY) ?? "null");
++    if (typeof saved !== "object" || saved === null) return;
++    // Earlier versions saved one number for the whole line.
++    const read = (value: unknown): readonly [number, number] | null => {
++      const [first, second]: unknown[] = Array.isArray(value) ? value : [value, value];
++      const isShare = (share: unknown): share is number =>
++        typeof share === "number" && share > 0 && share < 100;
++      return isShare(first) && isShare(second) ? [first, second] : null;
++    };
++    const { column, row } = saved as Record<string, unknown>;
++    const lines = { column: read(column), row: read(row) };
++    if (lines.column && lines.row)
++      appAtomRegistry.set(splitLinesAtom, { column: lines.column, row: lines.row });
++  } catch {
++    // Unreadable storage starts with even panes.
++  }
++}
++restoreLines();
++
++export function setSplitLines(lines: SplitLines) {
++  appAtomRegistry.set(splitLinesAtom, lines);
++  try {
++    window.localStorage.setItem(SIZES_STORAGE_KEY, JSON.stringify(lines));
++  } catch {
++    // The sizes still hold until the window reloads.
++  }
++}
++
++export function useSplitLines() {
++  return useAtomValue(splitLinesAtom);
++}
++
++function setCells(cells: SplitCells) {
++  if (cells.length === 0) appAtomRegistry.set(zoomedAtom, false);
++  appAtomRegistry.set(splitCellsAtom, cells);
++  try {
++    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(cells.map(scopedThreadKey)));
++  } catch {
++    // The split still works until the window reloads.
++  }
++}
++
++export function useThreadSplit() {
++  return useAtomValue(threadSplitAtom);
++}
++
++const splitMembersAtom = Atom.make((get) => splitMembers(get(splitCellsAtom)));
++
++export function useSplitMembers() {
++  return useAtomValue(splitMembersAtom);
++}
++
++/** Names the thread on screen, so the sidebar can mark the panes around it. */
++export function showSplitOf(main: ScopedThreadRef): () => void {
++  appAtomRegistry.set(shownMainAtom, main);
++  saveShownThread(main);
++  return () => {
++    if (appAtomRegistry.get(shownMainAtom) !== main) return;
++    appAtomRegistry.set(shownMainAtom, null);
++    saveShownThread(null);
++  };
++}
++
++export function readShownSplitThread() {
++  return appAtomRegistry.get(shownMainAtom);
++}
++
++export function useShownSplitThread() {
++  return useAtomValue(shownMainAtom);
++}
++
++/** The thread's column, row, column span and row span in the split on screen, else null. */
++export function useSplitPlace(threadRef: ScopedThreadRef) {
++  return useAtomValue(splitPlaceAtom(scopedThreadKey(threadRef)));
++}
++
++export function splitCandidate(other: ScopedThreadRef, fallback = false) {
++  const shell = readThreadShell(other);
++  return shell === null
++    ? fallback
++    : shell.deletedAt == null && filterSearchableThreads([shell]).length > 0;
++}
++
++function canShowInPane(main: ScopedThreadRef, other: ScopedThreadRef, fromSearch: boolean) {
++  return (
++    splitCandidate(other, fromSearch) &&
++    readEnvironment(other.environmentId)?.connection.phase === "connected" &&
++    !isThreadPoppedOut(main) &&
++    !isThreadPoppedOut(other)
++  );
++}
++
++export function canOpenSplit(main: ScopedThreadRef, other: ScopedThreadRef) {
++  const split = appAtomRegistry.get(roomySplitAtom);
++  return addToSplit(split, main, other) !== split.cells && canShowInPane(main, other, false);
++}
++
++export function splitWith(main: ScopedThreadRef, other: ScopedThreadRef) {
++  setZoomed(false);
++  setCells(addToSplit(readSplit(), main, other));
++}
++
++export function setZoomed(zoomed: boolean) {
++  appAtomRegistry.set(zoomedAtom, zoomed);
++}
++
++export function useIsZoomed() {
++  return useAtomValue(zoomedAtom);
++}
++
++let newThreadJoins = false;
++
++/** Runs `start`, whose new thread opens beside the open one even without a split. */
++export async function startThreadBeside(start: () => Promise<unknown>) {
++  newThreadJoins = true;
++  try {
++    await start();
++  } finally {
++    newThreadJoins = false;
++  }
++}
++
++/**
++ * Call before opening a new thread. In a split it gets a pane of its own, or the active one when
++ * the split is full; otherwise it opens alone.
++ */
++export function placeNewThread(ref: ScopedThreadRef) {
++  const main = appAtomRegistry.get(shownMainAtom);
++  if (main === null || scopedThreadKey(main) === scopedThreadKey(ref)) return;
++  const split = appAtomRegistry.get(roomySplitAtom);
++  const { peers } = splitLayout(split, main);
++  if (peers.length === 0 && !newThreadJoins) return;
++  setZoomed(false);
++  const added = addToSplit(split, main, ref);
++  if (added !== split.cells) setCells(added);
++  else showInActivePane(main, ref);
++}
++
++/** Where a drag over the pane of `target` would put `other`; null when it would do nothing. */
++export function resolveSplitDrop(
++  main: ScopedThreadRef,
++  other: ScopedThreadRef,
++  target: ScopedThreadRef,
++  position: { readonly x: number; readonly y: number },
++  fromSearch = false,
++): SplitDrop | null {
++  const split = readSplit();
++  const { peers } = splitLayout(split, main);
++  const [mainKey, otherKey, targetKey] = [main, other, target].map(scopedThreadKey);
++  if (otherKey === targetKey) return null;
++  const isMove = otherKey === mainKey || peers.some((ref) => scopedThreadKey(ref) === otherKey);
++  if (!isMove && !canShowInPane(main, other, fromSearch)) return null;
++  const zone = splitZoneAt(split, main, other, target, position.x, position.y);
++  const cells = placeInSplit(split, main, other, target, zone);
++  const opens = !isMove && zone === "replace" && targetKey === mainKey ? other : null;
++  const { panes } = splitLayout({ ...split, cells }, opens ?? main);
++  const pane = panes.find((entry) => scopedThreadKey(entry.ref) === otherKey);
++  const isSame = cells.every((cell, index) => {
++    const current = split.cells[index];
++    return current !== undefined && scopedThreadKey(cell) === scopedThreadKey(current);
++  });
++  if (!pane || (isSame && opens === null)) return null;
++  const kind = isMove
++    ? zone === "replace"
++      ? "swap"
++      : "move"
++    : zone === "replace"
++      ? "replace"
++      : "open";
++  return { kind, cells, pane, panes, opens };
++}
++
++export function showSplitDrop(drop: SplitDrop | null) {
++  const current = appAtomRegistry.get(splitDropAtom);
++  if (
++    current === drop ||
++    (current &&
++      drop &&
++      current.kind === drop.kind &&
++      current.pane.column === drop.pane.column &&
++      current.pane.row === drop.pane.row &&
++      current.pane.columnSpan === drop.pane.columnSpan &&
++      current.pane.rowSpan === drop.pane.rowSpan)
++  )
++    return;
++  appAtomRegistry.set(splitDropAtom, drop);
++}
++
++export function useSplitDrop() {
++  return useAtomValue(splitDropAtom);
++}
++
++export function applySplitDrop(drop: SplitDrop) {
++  setCells(drop.cells);
++}
++
++/** Call before opening `next`, so it takes over the active pane instead of leaving the split. */
++export function showInActivePane(main: ScopedThreadRef, next: ScopedThreadRef) {
++  const split = readSplit();
++  const { peers } = splitLayout(split, main);
++  const nextKey = scopedThreadKey(next);
++  if (peers.length === 0 || peers.some((ref) => scopedThreadKey(ref) === nextKey)) return;
++  setCells(placeInSplit(split, main, next, main, "replace"));
++}
++
++/** A draft that moves to another machine is another thread; it keeps its pane. */
++export function renameInSplit(from: ScopedThreadRef, to: ScopedThreadRef) {
++  const { cells } = readSplit();
++  const [fromKey, toKey] = [scopedThreadKey(from), scopedThreadKey(to)];
++  if (fromKey === toKey || cells.some((cell) => scopedThreadKey(cell) === toKey)) return;
++  if (!cells.some((cell) => scopedThreadKey(cell) === fromKey)) return;
++  setCells(cells.map((cell) => (scopedThreadKey(cell) === fromKey ? to : cell)));
++}
++
++/** Trades the panes of two threads in the split. */
++export function swapInSplit(main: ScopedThreadRef, a: ScopedThreadRef, b: ScopedThreadRef) {
++  setCells(placeInSplit(readSplit(), main, a, b, "replace"));
++}
++
++export function setPairStacked(stacked: boolean) {
++  setCells(arrangePair(readSplit().cells, stacked));
++}
++
++export function closeSplit(ref: ScopedThreadRef) {
++  setCells(removeFromSplit(readSplit().cells, ref));
++}
++
++export function exitSplit() {
++  setCells([]);
++}
++
++export function requestSplitPaneAction(threadRef: ScopedThreadRef, action: SplitPaneAction) {
++  appAtomRegistry.set(pendingActionAtom, { threadKey: scopedThreadKey(threadRef), action });
++}
++
++export function usePendingSplitPaneAction() {
++  return useAtomValue(pendingActionAtom);
++}
++
++export function clearPendingSplitPaneAction() {
++  appAtomRegistry.set(pendingActionAtom, null);
++}
