@@ -36,6 +36,7 @@ export function EmbeddedThread({ threadRef }: { readonly threadRef: ScopedThread
     hostRef: threadRef,
     openToolDiff: (target) => activate({ kind: "tool-diff", target }),
     runShellCommand: (command) => activate({ kind: "shell-command", command }),
+    focusComposer: () => activate(),
     openSurface: (surface) => activate({ kind: "surface", surface }),
   };
   const { environmentId, threadId } = threadRef;

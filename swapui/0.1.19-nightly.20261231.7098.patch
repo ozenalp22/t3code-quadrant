@@ -752,7 +752,7 @@ diff --git a/apps/web/src/components/chat/EmbeddedThread.tsx b/apps/web/src/comp
 new file mode 100644
 --- /dev/null
 +++ b/apps/web/src/components/chat/EmbeddedThread.tsx
-@@ -0,0 +1,68 @@
+@@ -0,0 +1,69 @@
 +import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 +import { useGT } from "gt-react";
 +import { useEffect, useEffectEvent } from "react";
@@ -791,6 +791,7 @@ new file mode 100644
 +    hostRef: threadRef,
 +    openToolDiff: (target) => activate({ kind: "tool-diff", target }),
 +    runShellCommand: (command) => activate({ kind: "shell-command", command }),
++    focusComposer: () => activate(),
 +    openSurface: (surface) => activate({ kind: "surface", surface }),
 +  };
 +  const { environmentId, threadId } = threadRef;
